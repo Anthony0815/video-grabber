@@ -14,7 +14,7 @@ v5 把「一把梭直连下载」换成了正经的**爬虫内核**——任务�
 
 </div>
 
-![主界面](docs/screen-main.png)
+![主界面](docs/screen-v504.png)
 
 ---
 
