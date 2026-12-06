@@ -1,0 +1,52 @@
+# ---- Python ----
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ---- 打包产物 ----
+build/
+dist/
+release/
+*.spec
+_MEI*/
+*.zip
+
+# ---- 运行期数据（含用户隐私，绝不入库）----
+config.json
+data.db
+data.db-shm
+data.db-wal
+history.json
+tasks.json
+tasks.db
+app.log
+*.log
+cookies.txt
+devtools-port.txt
+login-profile/
+cache/
+downloads/
+runtime/
+bin/ffmpeg.exe
+bin/ffmpeg
+bin/aria2c.exe
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 本地调试脚本 ----
+_p*.json
+_*.py
+!build_exe.py
+!make_zip.py
+!app.py
+!core.py
+!engine.py
+!browser.py
+!douyin.py

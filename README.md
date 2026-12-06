@@ -1,0 +1,335 @@
+<div align="center">
+
+# 视频下载器 · Crawler Engine v5
+
+**粘贴链接，一键保存视频 · 本地运行 · 不上传任何数据**
+
+[![Release](https://img.shields.io/github/v/release/Anthony0815/video-grabber?color=6d5efc&label=release)](https://github.com/Anthony0815/video-grabber/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-3b82f6)](#-快速开始)
+[![Python](https://img.shields.io/badge/python-3.10%2B-22c55e)](requirements.txt)
+[![License](https://img.shields.io/badge/license-MIT-f59e0b)](LICENSE)
+
+一个跑在本机的视频下载器：B站、抖音、YouTube、小红书、快手、微博、TikTok…… 1000+ 站点。
+v5 把「一把梭直连下载」换成了正经的**爬虫内核**——任务前沿、中间件节流、下载后管线、统计控制台。
+
+</div>
+
+![主界面](docs/screen-main.png)
+
+---
+
+## 目录
+
+- [为什么是 v5](#为什么是-v5)
+- [功能特性](#功能特性)
+- [快速开始](#快速开始)
+- [使用步骤](#使用步骤)
+- [爬虫架构](#爬虫架构)
+- [工程结构](#工程结构)
+- [配置项](#配置项)
+- [常见问题](#常见问题)
+- [从源码构建](#从源码构建)
+- [Roadmap](#roadmap)
+- [免责声明](#免责声明)
+
+---
+
+## 为什么是 v5
+
+之前几版的问题不是「下不动」，而是「一不小心就把目标站点当成 DDoS 在打」：并发无上限、失败无限重试、同一节点被墙了还在死磕、抖音的 `a_bogus` 签名永远签不对。
+
+v5 参考了 Scrapy / Crawlee / Colly 的组织方式，把这些拆成可替换的层：
+
+| 层 | 解决的问题 | 实现 |
+|---|---|---|
+| 任务前沿 Frontier | 重复入队、崩溃丢任务、没法插队 | SQLite 持久化 + URL 规范化去重 + 优先级 + 指数退避 + 租约回收 |
+| 中间件 Middlewares | 被封 IP、被风控、把站点打挂 | UA 轮换 / Referer 补全 / 代理 / **域名令牌桶** / 自适应限速 / 熔断冷却 |
+| 调度 Engine | 并发失控、进度丢失、暂停不了 | worker 池 + 实时进度落库 + 暂停/resume + 重试 |
+| 管线 Pipeline | 下完是坏文件、重复入库 | ffmpeg 校验（时长/分辨率/编码/码率）+ 历史去重 + 站点统计 |
+| 会话 Browser | 每次重启 Edge、登录态丢失 | CDP 复用已开浏览器调试端口，共享 profile |
+| 统计 Stats | 出了问题只能猜 | rpm / 成功率 / P95 延迟 / 去重命中 / 事件流 |
+
+---
+
+## 功能特性
+
+<table>
+<tr><td width="50%" valign="top">
+
+**下载**
+- 1000+ 站点（yt-dlp 引擎），B站/抖音走专用解析
+- 清晰度按**码率**排序，而不是只看分辨率（1440P@1Mbps 未必强过 1080P@2Mbps）
+- 优先 H.264（兼容剪辑软件/老播放器），可选 AV1/HEVC
+- 合集/播放列表展开，最多 200 条
+- 文件名带清晰度标记，不同档位不互相覆盖
+- 字幕下载（中/英 → srt）
+- aria2c 多线程加速（可选）
+- 限速、分片并发、失败重试次数可调
+
+</td><td width="50%" valign="top">
+
+**体验**
+- 单实例：重复双击不会起一堆进程抢浏览器
+- 任务卡增量渲染，**不再每 0.9 秒闪一下**
+- 三态主题（深/浅/跟随系统）
+- 命令面板 `Ctrl + K`
+- 剪贴板监听：复制链接自动识别
+- 拖拽 txt 批量导入
+- 历史搜索 / 站点筛选 / 导出 CSV
+- 浏览器通知、完成后自动打开
+- 手机浏览器同样可用（响应式）
+
+</td></tr>
+</table>
+
+**爬虫控制台**：实时请求速率、成功率、平均延迟、去重拦截、站点表（并发/延迟/冷却）、事件流、中间件与管线链路。
+
+![爬虫控制台](docs/screen-crawler.png)
+
+---
+
+## 快速开始
+
+### 方式一：下载发布包（推荐，免安装）
+
+1. 打开 [Releases](https://github.com/Anthony0815/video-grabber/releases/latest)
+2. 下载 `视频下载器-v5.0-Windows.zip`
+3. 解压到任意目录，双击：
+   - `VideoGrabber-Portable.exe`（单文件，启动 3~8 秒）
+   - 或 `VideoGrabber\VideoGrabber.exe`（目录版，启动更快）
+4. 浏览器自动打开 <http://127.0.0.1:8765>
+
+> 未签名的 exe 会被 SmartScreen 拦一次：**更多信息 → 仍要运行**，这是所有未买代码签名证书的小工具的通病。
+
+### 方式二：源码运行
+
+```powershell
+git clone https://github.com/Anthony0815/video-grabber.git
+cd video-grabber
+
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# ffmpeg（必须，用于合并音视频）
+powershell -ExecutionPolicy Bypass -File scripts\get-ffmpeg.ps1
+
+.\.venv\Scripts\python.exe app.py
+```
+
+访问 <http://127.0.0.1:8765> 即可。
+
+---
+
+## 使用步骤
+
+| 步骤 | 操作 | 说明 |
+|---|---|---|
+| 1 | 粘贴链接 | 支持分享文案整段粘贴，自动提取里面的 URL；也可以一次粘多条 |
+| 2 | 点「解析链接」 | B站/YouTube 一般 1~3 秒；抖音需要真实浏览器签名，3~8 秒 |
+| 3 | 选清晰度 | 下拉里标了码率与体积，选完点「下载」 |
+| 4 | 看队列 | 进度、速度曲线、ETA 实时刷新；可暂停/重试/插队/取消 |
+| 5 | 文件去哪了 | 默认 `下载\VideoGrabber\`，点任务卡上的文件夹图标直达 |
+
+**抖音必须先登录一次**：左侧「Cookie 设置 → 登录抖音」，弹出窗口扫码，登录态会写入 `cookies.txt` 并被复用。抖音网页接口需要 `a_bogus` 签名，靠 yt-dlp 直连必然 403，所以这里用 Edge 打开真实页面截获官方接口响应——这也是为什么它依赖本机 Edge/Chrome。
+
+---
+
+## 爬虫架构
+
+```
+                     ┌──────────────────────────────┐
+   POST /api/download│        Frontier 前沿          │
+   POST /api/parse   │  normalize → dedupe → queue   │
+                     │  priority / backoff / lease   │
+                     └──────────────┬───────────────┘
+                                    │ claim(worker)
+                     ┌──────────────▼───────────────┐
+                     │        Engine 调度器          │
+                     │  worker pool · pause · retry  │
+                     └──────────────┬───────────────┘
+                                    │
+        ┌───────────────────────────▼───────────────────────────┐
+        │              Middlewares 中间件链                      │
+        │  UA → Referer → Proxy → Throttle(令牌桶) → 熔断         │
+        └───────────────────────────┬───────────────────────────┘
+                                    │ process_request
+                     ┌──────────────▼───────────────┐
+                     │   yt-dlp / douyin / bilibili │
+                     │   CDP 会话复用 · PCDN 规避     │
+                     └──────────────┬───────────────┘
+                                    │ 文件落盘
+        ┌───────────────────────────▼───────────────────────────┐
+        │             Pipeline 管线                             │
+        │   ffmpeg verify → history dedupe → site stats         │
+        └───────────────────────────┬───────────────────────────┘
+                                    │
+                        ┌───────────▼──────────┐
+                        │  Stats → /api/crawler │
+                        │  rpm·成功率·事件流     │
+                        └──────────────────────┘
+```
+
+### 关键设计
+
+**URL 规范化去重**：`?spm_id_from=`、`vd_source=`、`share_*`、`utm_*` 这类跟踪参数全部剥离后再哈希，同一条视频的不同分享链接只入队一次。
+
+**域名令牌桶节流**：每个站点独立限流（B站 3 并发 / 抖音 2 并发 / YouTube 4 并发），配合每站点基础延迟（抖音 0.6s、B站 0.15s），避免把站点当靶子打。
+
+**指数退避 + 熔断**：可重试错误按 `1.5 × 2^(n-1)` 抖动退避，上限 30 秒；某站点连续 3 次失败进入冷却（30s 起，翻倍，上限 300s），期间任务自动延后。
+
+**租约回收**：worker 领任务时写 `worker` + `heartbeat`，watchdog 每 20 秒扫描超过 180 秒没心跳的任务并放回队列——进程被 Kill 也不会留下僵尸任务。
+
+**PCDN 规避**：B站会把部分 CDN 下发成 `xy***.mcdn.bilivideo.cn:8082` 这类 PCDN 边缘节点，某些网络下直接 `WinError 10061`。这里包装 `extract_formats`，把 dash 的 `baseUrl` 换成 `backup_url` 里的官方 CDN（`*.bilivideo.com` / `*.akamaized.net`），并对残留的 PCDN 格式降权兜底。
+
+**抖音签名**：yt-dlp 直连抖音 `/aweme/v1/web/aweme/detail` 缺 `a_bogus` 签名 → 403。改为通过 CDP 打开真实视频页，监听该接口响应体（`Network.getResponseBody`，失败重试 8 次），拿到 `aweme_detail` 后按 `video.bit_rate[]` 全档位建 yt-dlp 格式表，最高码率档优先。
+
+---
+
+## 工程结构
+
+```
+video-grabber/
+├─ app.py                 # Flask 路由（42 个接口）+ waitress 启动 + 单实例
+├─ core.py                # 配置/路径/日志/格式选择/B站补丁/封面/自检
+├─ engine.py              # 调度器：worker 池、下载、钩子、错误翻译
+├─ browser.py             # CDP 封装：Edge/Chrome 启动、复用、抓包、登录
+├─ douyin.py              # 抖音专用解析（bit_rate 全档位）
+├─ crawler/
+│  ├─ db.py               # SQLite：tasks / history / domain_stat / kv
+│  ├─ frontier.py         # 前沿：入队、领取、释放、回收
+│  ├─ middlewares.py      # UA / Referer / Proxy / Throttle / Retry / 熔断
+│  ├─ pipeline.py         # ffmpeg 校验 → 历史 → 统计
+│  └─ stats.py            # 计数器与事件流
+├─ templates/index.html   # 单页 UI
+├─ static/                # app.js / style.css / icons.js / icons/*.svg
+├─ build_exe.py           # PyInstaller 打包（onefile / onedir）
+├─ make_zip.py            # 生成发布 zip
+├─ scripts/get-ffmpeg.ps1 # 拉取 ffmpeg（源码运行需要）
+└─ requirements.txt
+```
+
+---
+
+## 配置项
+
+配置文件为程序目录下的 `config.json`（UI 里改也一样）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `download_dir` | `下载\VideoGrabber` | 保存目录 |
+| `concurrent` | 3 | 同时下载任务数（1–8） |
+| `fragments` | 4 | 分片并发（1–16） |
+| `speed_limit` | 0 | 单任务限速 MB/s，0 不限 |
+| `prefer_h264` | true | 优先 AVC1，关闭则可能拿到 AV1/HEVC |
+| `subtitles` | false | 下载中英字幕 |
+| `max_retries` | 4 | 失败重试次数（0–8） |
+| `domain_limits` | bilibili 3 / douyin 2 / youtube 4 | 单站并发上限 |
+| `domain_delay` | douyin 0.6 / bilibili 0.15 | 单站请求间隔 |
+| `autothrottle` | true | 自适应限速（按失败率自动降速） |
+| `priority_boost` | 50 | 「插队」时提升的优先级 |
+| `turbo` | false | aria2c 多线程加速 |
+| `proxy` | 空 | 形如 `http://127.0.0.1:7890` |
+| `cookies_browser` | 空 | `edge` / `chrome` / `firefox` |
+| `theme` | dark | dark / light / auto |
+
+---
+
+## 常见问题
+
+<details>
+<summary><b>Windows 提示「已保护你的电脑」</b></summary>
+
+未签名的 exe 都会这样。点「更多信息 → 仍要运行」。想彻底消失只能买代码签名证书（一年几千块），个人工具一般不值。
+</details>
+
+<details>
+<summary><b>B站报「连接被拒绝 10061」/ 卡在 mcdn 域名</b></summary>
+
+B站把 CDN 下发到 PCDN 边缘节点，你的网络到那个节点不通。v5 已经自动改用官方 CDN（`*.bilivideo.com`）；如果还偶发，把「单站并发」调到 2、失败重试调到 5 再试。
+</details>
+
+<details>
+<summary><b>抖音解析失败 / 403</b></summary>
+
+先点左侧「登录抖音」扫码登录一次；确认本机有 Edge 或 Chrome；如果开了代理，先关掉再试（抖音对代理 IP 很敏感）。
+</details>
+
+<details>
+<summary><b>提示「ffmpeg 未安装」</b></summary>
+
+源码运行时执行 `scripts\get-ffmpeg.ps1`；或者把 `ffmpeg.exe` 放到程序目录的 `bin\` 里。没有 ffmpeg 只能下到音视频分离的裸流，无法合并成一个 mp4。
+</details>
+
+<details>
+<summary><b>想下 4K / 更高码率</b></summary>
+
+能下到多高取决于**源站**给了什么。抖音大多上限 1080P；B站大会员才有 4K/杜比，需要登录 Cookie。列表里「最高画质」就是当前账号能拿到的最高档。
+</details>
+
+<details>
+<summary><b>手机能用吗</b></summary>
+
+可以。界面是响应式的，但服务跑在电脑上。手机连同一个 WiFi，访问 `http://电脑IP:8765`。默认只监听 127.0.0.1，需要局域网访问时用 `python app.py --host 0.0.0.0` 并放行防火墙。
+</details>
+
+---
+
+## 从源码构建
+
+```powershell
+# 依赖
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 图标 + ffmpeg 就位后打包
+.\.venv\Scripts\python.exe build_exe.py          # 单文件 -> dist\VideoGrabber.exe
+.\.venv\Scripts\python.exe build_exe.py --onedir # 目录版 -> dist\VideoGrabber\
+.\.venv\Scripts\python.exe build_exe.py --all    # 两个都做
+
+# 生成发布 zip（目录版 + 便携版 + README）
+.\.venv\Scripts\python.exe make_zip.py
+```
+
+> 打包后别把 exe 放在带中文/特殊字符的深层目录里跑太久——某些安全策略下会以低完整性级别启动，导致 Edge 渲染进程直接崩。放桌面或 `C:\Tools\` 之类短路径最稳。
+
+---
+
+## Roadmap
+
+- [x] SQLite 任务前沿 + 去重 + 优先级 + 租约回收
+- [x] 域名令牌桶 / 自适应限速 / 熔断
+- [x] 下载后 ffmpeg 校验管线
+- [x] 爬虫控制台（rpm / 成功率 / 事件流）
+- [x] B站 PCDN 规避、抖音 bit_rate 全档位
+- [x] 增量渲染修抖动、单实例
+- [ ] 定时订阅（RSS / UP 主更新自动抓）
+- [ ] 磁力 / BT 支持
+- [ ] 多用户 + 局域网权限
+- [ ] Docker 部署
+
+---
+
+## 免责声明
+
+本项目仅用于**个人学习、离线观看与备份自己有权访问的内容**。
+
+- 请遵守目标站点的服务条款与当地法律，不要用于批量抓取、二次分发或商业用途。
+- 内置的节流、退避、熔断是为了**减少对站点的影响**，不是绕过风控的手段。
+- 下载内容的版权归原作者所有；因使用本工具产生的任何纠纷由使用者自行承担。
+
+---
+
+<div align="center">
+
+**English**
+
+A local video downloader for Windows. Paste a link, pick a quality, save the file.
+Supports 1000+ sites via yt-dlp, with dedicated resolvers for Bilibili and Douyin.
+The v5 rewrite borrows the crawling architecture from Scrapy/Crawlee/Colly: persistent
+frontier with URL dedup and lease recovery, domain-scoped token buckets, adaptive
+throttling and circuit breakers, a post-download ffmpeg verification pipeline, and a
+live crawler dashboard. Everything runs on `127.0.0.1` — no data leaves your machine.
+
+[Download the latest release](https://github.com/Anthony0815/video-grabber/releases/latest) ·
+[MIT License](LICENSE)
+
+</div>

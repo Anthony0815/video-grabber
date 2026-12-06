@@ -1,0 +1,1052 @@
+"""核心：路径 / 配置 / 日志 / yt-dlp 选项 / 解析 / 自检 / 平台补丁。
+
+v5.0 起，任务队列与持久化交给 crawler 包（SQLite frontier），本模块只负责
+“单条 URL 怎么解析、单个任务怎么下载”的知识层。
+"""
+
+from __future__ import annotations
+
+import collections
+import ctypes
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+APP_NAME = "VideoGrabber"
+VERSION = "5.0.0"
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
+
+
+# --------------------------------------------------------------------------- 路径
+def _app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable)
+        if exe.name.lower().startswith("videograbber"):
+            return exe.parent
+    return Path(__file__).resolve().parent
+
+
+APP_DIR = _app_dir()
+BASE_DIR = APP_DIR
+UA_STRING = UA
+
+
+def resource_dir() -> Path:
+    """只读资源目录：打包后是 PyInstaller 解包目录，源码运行时是项目根。"""
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", None)
+        if base:
+            return Path(base)
+    return APP_DIR
+
+
+def _writable(p: Path) -> bool:
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / ".write-test"
+        probe.write_text("1", encoding="utf-8")
+        probe.unlink()
+        return True
+    except Exception:
+        return False
+
+
+def _data_dir() -> Path:
+    if _writable(APP_DIR):
+        return APP_DIR
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+DATA_DIR = _data_dir()
+CONFIG_PATH = DATA_DIR / "config.json"
+DB_PATH = DATA_DIR / "data.db"
+LOG_PATH = DATA_DIR / "app.log"
+CACHE_DIR = DATA_DIR / "cache"
+THUMB_DIR = CACHE_DIR / "thumbs"
+PROFILE_DIR = DATA_DIR / "login-profile"
+PORT_FILE = DATA_DIR / "devtools-port.txt"
+COOKIE_PATH = DATA_DIR / "cookies.txt"
+
+for _d in (CACHE_DIR, THUMB_DIR, PROFILE_DIR):
+    try:
+        _d.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+
+# --------------------------------------------------------------------------- 日志
+_LOG_RING: collections.deque = collections.deque(maxlen=800)
+_log_lock = None
+
+
+def log(msg: str) -> None:
+    line = f"[{time.strftime('%m-%d %H:%M:%S')}] {str(msg)[:4000]}"
+    _LOG_RING.append(line)
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def log_lines(n: int = 300) -> list[str]:
+    return list(_LOG_RING)[-n:]
+
+
+class YdlLogger:
+    def debug(self, msg: str) -> None:
+        if msg.startswith("[debug] "):
+            return
+        log(msg)
+
+    def info(self, msg: str) -> None:
+        log(msg)
+
+    def warning(self, msg: str) -> None:
+        log("WARN " + msg)
+
+    def error(self, msg: str) -> None:
+        log("ERROR " + msg)
+
+
+# --------------------------------------------------------------------------- 配置
+DEFAULT_CONFIG = {
+    "download_dir": str(Path.home() / "Downloads" / "VideoGrabber"),
+    "concurrent": 3,
+    "fragments": 4,
+    "speed_limit": 0,
+    "prefer_h264": True,
+    "subtitles": False,
+    "auto_open": False,
+    "notify": True,
+    "turbo": False,
+    "proxy": "",
+    "cookies_browser": "",
+    "cookies_file": "",
+    "auto_parse": True,
+    "clipboard_watch": False,
+    "theme": "dark",
+    "aria2_path": "",
+    # ---- v5.0 爬虫参数 ----
+    "autothrottle": True,
+    "max_retries": 4,
+    "request_timeout": 30,
+    "domain_limits": {"bilibili": 3, "douyin": 2, "youtube": 4, "weibo": 2,
+                      "xiaohongshu": 2, "kuaishou": 2, "twitter": 2, "tiktok": 2, "generic": 2},
+    "domain_delay": {"bilibili": 0.15, "douyin": 0.6, "youtube": 0.1, "weibo": 0.4,
+                     "xiaohongshu": 0.5, "kuaishou": 0.4, "twitter": 0.4, "tiktok": 0.4, "generic": 0.2},
+    "priority_boost": 50,
+    "parse_cache_ttl": 600,
+}
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        if CONFIG_PATH.exists():
+            raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8") or "{}")
+            if isinstance(raw, dict):
+                cfg.update({k: v for k, v in raw.items() if v is not None})
+    except Exception as e:
+        log(f"读取配置失败：{e}")
+    # 类型与范围收敛
+    for k in ("concurrent",):
+        try:
+            cfg[k] = max(1, min(8, int(cfg.get(k) or 3)))
+        except Exception:
+            cfg[k] = 3
+    try:
+        cfg["fragments"] = max(1, min(16, int(cfg.get("fragments") or 4)))
+    except Exception:
+        cfg["fragments"] = 4
+    try:
+        cfg["speed_limit"] = max(0, min(100, int(cfg.get("speed_limit") or 0)))
+    except Exception:
+        cfg["speed_limit"] = 0
+    for k in ("prefer_h264", "subtitles", "auto_open", "notify", "turbo", "auto_parse",
+              "clipboard_watch", "autothrottle"):
+        cfg[k] = bool(cfg.get(k))
+    if cfg.get("theme") not in ("dark", "light", "auto"):
+        cfg["theme"] = "dark"
+    for k, v in (("max_retries", 4), ("request_timeout", 30), ("priority_boost", 50),
+                 ("parse_cache_ttl", 600)):
+        try:
+            cfg[k] = max(1, int(cfg.get(k) or v))
+        except Exception:
+            cfg[k] = v
+    # 目录：空/含非法字符时回退
+    d = str(cfg.get("download_dir") or "").strip()
+    if not d:
+        d = DEFAULT_CONFIG["download_dir"]
+    try:
+        os.makedirs(d, exist_ok=True)
+        probe = Path(d) / ".vg-probe"
+        probe.write_text("1", encoding="utf-8")
+        probe.unlink()
+    except Exception:
+        d = DEFAULT_CONFIG["download_dir"]
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            d = str(DATA_DIR / "downloads")
+    cfg["download_dir"] = d
+    return cfg
+
+
+def save_config(cfg: dict) -> dict:
+    cur = load_config()
+    cur.update({k: v for k, v in (cfg or {}).items() if v is not None})
+    try:
+        CONFIG_PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as e:
+        log(f"保存配置失败：{e}")
+    return load_config()
+
+
+def public_config(cfg: dict | None = None) -> dict:
+    """给前端的配置（隐藏敏感字段内容由前端自己填）。"""
+    cfg = cfg or load_config()
+    return {
+        "download_dir": cfg["download_dir"], "concurrent": cfg["concurrent"],
+        "fragments": cfg["fragments"], "speed_limit": cfg["speed_limit"],
+        "prefer_h264": cfg["prefer_h264"], "subtitles": cfg["subtitles"],
+        "auto_open": cfg["auto_open"], "notify": cfg["notify"], "turbo": cfg["turbo"],
+        "proxy": cfg["proxy"], "cookies_browser": cfg["cookies_browser"],
+        "cookies_file": cfg["cookies_file"], "auto_parse": cfg["auto_parse"],
+        "clipboard_watch": cfg["clipboard_watch"], "theme": cfg["theme"],
+        "aria2_path": cfg["aria2_path"],
+        "autothrottle": cfg["autothrottle"], "max_retries": cfg["max_retries"],
+        "request_timeout": cfg["request_timeout"],
+        "domain_limits": dict(cfg["domain_limits"]),
+        "domain_delay": dict(cfg["domain_delay"]),
+        "priority_boost": cfg["priority_boost"],
+    }
+
+
+# --------------------------------------------------------------------------- 工具路径
+def bin_dir() -> Path:
+    res = resource_dir() / "bin"
+    if (res / "ffmpeg.exe").exists():
+        return res
+    d = APP_DIR / "bin"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def ffmpeg_path() -> str:
+    env = os.environ.get("VG_FFMPEG")
+    if env and os.path.exists(env):
+        return env
+    for p in (resource_dir() / "bin" / "ffmpeg.exe", bin_dir() / "ffmpeg.exe",
+              APP_DIR / "ffmpeg.exe", APP_DIR / "bin" / "ffmpeg"):
+        if p.exists():
+            return str(p)
+    found = shutil.which("ffmpeg")
+    return found or ""
+
+
+def aria2_path() -> str:
+    cfg = load_config()
+    p = cfg.get("aria2_path") or ""
+    if p and os.path.exists(p):
+        return p
+    for c in (bin_dir() / "aria2c.exe", APP_DIR / "aria2c.exe"):
+        if c.exists():
+            return str(c)
+    return ""
+
+
+def ytdlp_version() -> str:
+    try:
+        from yt_dlp.version import __version__
+        return str(__version__)
+    except Exception:
+        try:
+            import yt_dlp
+            return str(getattr(getattr(yt_dlp, "version"), "__version__", "?"))
+        except Exception:
+            return "未安装"
+
+
+def edge_path() -> str:
+    try:
+        import browser
+        return browser.find_browser()
+    except Exception:
+        return ""
+
+
+# --------------------------------------------------------------------------- yt-dlp 选项
+def format_selector(quality: str, prefer_h264: bool = True) -> str:
+    """按清晰度构造 format 表达式；优先 avc1（H.264）避免播放器不兼容。"""
+    q = str(quality or "best").strip().lower()
+    if q in ("audio", "audioonly"):
+        return "bestaudio/best"
+    if q in ("best", "", "max"):
+        return ("bv*[vcodec^=avc1]+ba/bv*+ba/b" if prefer_h264 else "bv*+ba/b")
+    m = re.match(r"^(\d{3,4})p?$", q)
+    if not m:
+        return "bv*+ba/b"
+    h = m.group(1)
+    if prefer_h264:
+        return (f"bv*[height={h}][vcodec^=avc1]+ba/"
+                f"bv*[height<={h}][vcodec^=avc1]+ba/"
+                f"bv*[height<={h}]+ba/b[height<={h}]")
+    return f"bv*[height={h}]+ba/bv*[height<={h}]+ba/b[height<={h}]"
+
+
+def base_opts(cfg: dict | None = None) -> dict:
+    cfg = cfg or load_config()
+    opts: dict = {
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "noplaylist": True,
+        "logger": YdlLogger(),
+        "socket_timeout": int(cfg.get("request_timeout") or 30),
+        "retries": 3,
+        "fragment_retries": 5,
+        "file_access_retries": 3,
+        "ignoreerrors": False,
+        "trim_file_name": 180,
+        "progress_hooks": [],
+        "postprocessor_hooks": [],
+        "outtmpl": {"default": os.path.join(cfg["download_dir"], "%(title).180B [%(id)s].%(ext)s")},
+    }
+    if cfg.get("proxy"):
+        opts["proxy"] = cfg["proxy"]
+    ff = ffmpeg_path()
+    if ff:
+        opts["ffmpeg_location"] = os.path.dirname(ff)
+    if cfg.get("speed_limit"):
+        opts["ratelimit"] = int(cfg["speed_limit"]) * 1024 * 1024
+    if cfg.get("fragments"):
+        opts["concurrent_fragment_downloads"] = int(cfg["fragments"])
+    if cfg.get("subtitles"):
+        opts.update({
+            "writesubtitles": True, "writeautomaticsub": True,
+            "subtitleslangs": ["zh-Hans", "zh-CN", "zh", "en"],
+            "subtitlesformat": "srt/best",
+        })
+    if cfg.get("turbo") and aria2_path():
+        opts["external_downloader"] = aria2_path()
+        opts["external_downloader_args"] = {"aria2c": ["-x", "16", "-s", "16", "-k", "1M"]}
+    cookie_file = _cookie_file(cfg)
+    if cookie_file:
+        opts["cookiefile"] = cookie_file
+    elif cfg.get("cookies_browser"):
+        opts["cookiesfrombrowser"] = (str(cfg["cookies_browser"]).lower(), None, None, None)
+    return opts
+
+
+def save_cookies(cookies: list[dict]) -> str:
+    """把 CDP 的 cookie 列表写成 Netscape cookies.txt，并写进配置。"""
+    lines = ["# Netscape HTTP Cookie File", "# generated by VideoGrabber", ""]
+    n = 0
+    for c in cookies or []:
+        name = c.get("name") or ""
+        val = c.get("value") or ""
+        if not name:
+            continue
+        dom = c.get("domain") or ""
+        if not dom:
+            continue
+        flag = "TRUE" if dom.startswith(".") else "FALSE"
+        path = c.get("path") or "/"
+        secure = "TRUE" if c.get("secure") else "FALSE"
+        exp = int(c.get("expires") or 0)
+        if exp <= 0:
+            exp = int(time.time()) + 86400 * 365
+        lines.append("\t".join([dom, flag, path, secure, str(exp), name, val]))
+        n += 1
+    COOKIE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    COOKIE_PATH.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cfg = load_config()
+    cfg["cookies_file"] = str(COOKIE_PATH)
+    save_config(cfg)
+    log(f"写入 cookies.txt：{n} 条 → {COOKIE_PATH}")
+    return str(COOKIE_PATH)
+
+
+def _cookie_file(cfg: dict) -> str:
+    p = str(cfg.get("cookies_file") or "").strip()
+    if p and os.path.exists(p):
+        return p
+    if COOKIE_PATH.exists() and COOKIE_PATH.stat().st_size > 0:
+        return str(COOKIE_PATH)
+    return ""
+
+
+# --------------------------------------------------------------------------- 编码/档位
+def _codec_label(vcodec: str) -> str:
+    v = (vcodec or "").lower()
+    if v.startswith("avc") or "h264" in v or "264" in v:
+        return "H.264"
+    if v.startswith("hev") or "265" in v or "hevc" in v or "bytevc1" in v:
+        return "HEVC"
+    if v.startswith("av01") or "av1" in v:
+        return "AV1"
+    if "vp9" in v or v.startswith("vp09"):
+        return "VP9"
+    if "vp8" in v:
+        return "VP8"
+    return vcodec.upper() if vcodec else "未知"
+
+
+def _mbps(tbr) -> str:
+    try:
+        t = float(tbr or 0)
+    except Exception:
+        t = 0.0
+    if t <= 0:
+        return "码率未知"
+    if t >= 1000:
+        return f"{t / 1000:.1f} Mbps"
+    return f"{int(t)} kbps"
+
+
+def _fmt_size(fmt: dict, duration: float) -> int:
+    for k in ("filesize", "filesize_approx"):
+        v = fmt.get(k)
+        if v:
+            try:
+                return int(v)
+            except Exception:
+                pass
+    tbr = fmt.get("tbr") or 0
+    if tbr and duration:
+        return int(float(tbr) * 1000 / 8 * float(duration))
+    return 0
+
+
+def _quality_options(info: dict, prefer_h264: bool = True) -> list[dict]:
+    formats = [f for f in (info.get("formats") or []) if isinstance(f, dict)]
+    video = [f for f in formats if f.get("height") and (f.get("vcodec") or "none") != "none"]
+    duration = float(info.get("duration") or 0)
+    out: list[dict] = []
+    if video:
+        heights = sorted({int(f["height"]) for f in video}, reverse=True)
+        for idx, h in enumerate(heights):
+            pool = [f for f in video if int(f.get("height") or 0) == h]
+            if prefer_h264:
+                avc = [f for f in pool if str(f.get("vcodec") or "").startswith("avc")]
+                if avc:
+                    pool = avc
+            best = max(pool, key=lambda f: float(f.get("tbr") or 0))
+            label = "最高画质" if idx == 0 else f"{h}P"
+            desc = f"{_mbps(best.get('tbr'))} · {_codec_label(best.get('vcodec'))}"
+            out.append({"value": "best" if idx == 0 else str(h),
+                        "label": label, "desc": desc,
+                        "size": _fmt_size(best, duration)})
+    has_audio_only = any((f.get("vcodec") == "none") and f.get("acodec") != "none" for f in formats)
+    if has_audio_only:
+        out.append({"value": "audio", "label": "仅音频", "desc": "m4a/mp3", "size": 0})
+    if not out:
+        out = [{"value": "best", "label": "最高画质", "desc": "自动选择", "size": 0}]
+    return out
+
+
+SITE_KEYS = {
+    "bilibili": "bilibili", "douyin": "douyin", "youtube": "youtube", "twitter": "twitter",
+    "tiktok": "tiktok", "weibo": "weibo", "xiaohongshu": "xiaohongshu", "kuaishou": "kuaishou",
+}
+
+
+def site_key(info: dict, url: str = "") -> str:
+    key = str(info.get("extractor_key") or info.get("extractor") or "").lower()
+    for k in SITE_KEYS:
+        if k in key:
+            return k
+    if "bili" in key:
+        return "bilibili"
+    try:
+        from crawler.middlewares import classify_site
+        return classify_site(info.get("webpage_url") or url)
+    except Exception:
+        return "generic"
+
+
+def _playlist_title(info: dict) -> str:
+    for k in ("playlist_title", "playlist", "series", "collection_name"):
+        v = info.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    return ""
+
+
+def _item(info: dict, url: str, prefer_h264: bool = True, playlist: str = "") -> dict:
+    if not info:
+        raise ValueError("没有解析到视频信息")
+    title = (info.get("title") or info.get("id") or url or "").strip()
+    return {
+        "url": info.get("webpage_url") or info.get("url") or url,
+        "data": {
+            "title": title,
+            "thumbnail": info.get("thumbnail") or "",
+            "extractor": site_key(info, url),
+            "duration": info.get("duration") or 0,
+            "uploader": info.get("uploader") or info.get("channel") or info.get("creator") or "",
+            "playlist": playlist or _playlist_title(info),
+            "qualities": _quality_options(info, prefer_h264),
+            "id": info.get("id") or "",
+        },
+    }
+
+
+# --------------------------------------------------------------------------- 平台补丁
+_BILI_PATCHED = False
+
+
+def _url_host(u: str) -> str:
+    try:
+        return (urllib.parse.urlparse(u).hostname or "").lower()
+    except Exception:
+        return ""
+
+
+def _is_pcdn(u: str) -> bool:
+    """B站官方 CDN 判定；除此之外（mcdn/szbdyd/随机边缘域名:8082）视为 PCDN。"""
+    h = _url_host(u)
+    if not h:
+        return False
+    if h == "bilivideo.com" or h.endswith(".bilivideo.com"):
+        return False
+    if h.endswith(".akamaized.net"):
+        return False
+    return True
+
+
+def _stream_urls(st: dict) -> list[str]:
+    urls: list[str] = []
+    for k in ("baseUrl", "base_url", "url"):
+        v = st.get(k)
+        if isinstance(v, str) and v.startswith("http"):
+            urls.append(v)
+    for k in ("backup_url", "backupUrl", "backup_urls"):
+        v = st.get(k)
+        if isinstance(v, list):
+            urls.extend([x for x in v if isinstance(x, str) and x.startswith("http")])
+        elif isinstance(v, str) and v.startswith("http"):
+            urls.append(v)
+    return urls
+
+
+def _official_stream_url(st: dict) -> str:
+    urls = _stream_urls(st)
+    for u in urls:
+        if not _is_pcdn(u):
+            return u
+    return urls[0] if urls else ""
+
+
+def _rewrite_play_info(play_info) -> None:
+    if not isinstance(play_info, dict):
+        return
+    dash = play_info.get("dash")
+    if isinstance(dash, dict):
+        for key in ("video", "audio"):
+            for st in dash.get(key) or []:
+                if isinstance(st, dict):
+                    u = _official_stream_url(st)
+                    if u:
+                        st["baseUrl"] = u
+                        st["base_url"] = u
+        for key in ("dolby", "flac"):
+            blk = dash.get(key)
+            if isinstance(blk, dict):
+                for st in blk.get("audio") or []:
+                    if isinstance(st, dict):
+                        u = _official_stream_url(st)
+                        if u:
+                            st["baseUrl"] = u
+    durl = play_info.get("durl")
+    if isinstance(durl, list):
+        for seg in durl:
+            if isinstance(seg, dict):
+                u = _official_stream_url(seg)
+                if u:
+                    seg["url"] = u
+
+
+def _demote_pcdn(info) -> None:
+    if not isinstance(info, dict):
+        return
+    u = info.get("url") or ""
+    if isinstance(u, str) and u and _is_pcdn(u):
+        try:
+            info["preference"] = float(info.get("preference") or 0) - 100.0
+        except Exception:
+            info["preference"] = -100.0
+    entries = info.get("formats")
+    if isinstance(entries, list):
+        for f in entries:
+            _demote_pcdn(f)
+
+
+def _deprioritize_pcdn(info):
+    if isinstance(info, dict):
+        _demote_pcdn(info)
+        entries = info.get("entries")
+        if isinstance(entries, list):
+            for e in entries:
+                _deprioritize_pcdn(e)
+    return info
+
+
+def ensure_bilibili_patch() -> bool:
+    """把 B站播放地址改写到官方 CDN，并把残余 PCDN 格式降权。"""
+    global _BILI_PATCHED
+    if _BILI_PATCHED:
+        return True
+    try:
+        from yt_dlp.extractor import bilibili as bili
+    except Exception as e:
+        log(f"B站补丁跳过：{e}")
+        return False
+
+    base = getattr(bili, "BilibiliBaseIE", None)
+    if base is not None:
+        orig = base.__dict__.get("extract_formats")
+        if callable(orig) and not getattr(orig, "_vg_wrapped", False):
+            def extract_formats(self, play_info, *a, **kw):
+                try:
+                    _rewrite_play_info(play_info)
+                except Exception:
+                    pass
+                return orig(self, play_info, *a, **kw)
+            extract_formats._vg_wrapped = True
+            base.extract_formats = extract_formats
+
+    def make_wrapper(fn):
+        def _real_extract(self, url, *a, **kw):
+            info = fn(self, url, *a, **kw)
+            return _deprioritize_pcdn(info)
+        _real_extract._vg_wrapped = True
+        return _real_extract
+
+    for name in dir(bili):
+        if not name.endswith("IE"):
+            continue
+        obj = getattr(bili, name, None)
+        if not isinstance(obj, type):
+            continue
+        fn = obj.__dict__.get("_real_extract")
+        if callable(fn) and not getattr(fn, "_vg_wrapped", False):
+            obj._real_extract = make_wrapper(fn)
+    _BILI_PATCHED = True
+    log("B站 PCDN 补丁已启用")
+    return True
+
+
+# --------------------------------------------------------------------------- 解析
+_PLAYLIST_HINTS = ("/list/", "list=", "favlist", "medialist", "playdetail", "collectiondetail",
+                   "seriesdetail", "/lists", "sid=", "space.bilibili.com", "/channel/", "/@",
+                   "/user/", "/playlist", "playlist?list=")
+
+
+def _is_playlist_url(u: str) -> bool:
+    low = (u or "").lower()
+    if "youtube.com/playlist" in low or "list=" in low and "youtube" in low:
+        return True
+    return any(h in low for h in _PLAYLIST_HINTS)
+
+
+_PARSE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def parse_one(url: str, cfg: dict | None = None, *, allow_playlist: bool = True) -> dict:
+    """解析单个 URL，返回前端需要的 item 结构。"""
+    cfg = cfg or load_config()
+    ensure_bilibili_patch()
+    ttl = int(cfg.get("parse_cache_ttl") or 600)
+    hit = _PARSE_CACHE.get(url)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+
+    import yt_dlp
+
+    from crawler.middlewares import classify_site
+    site = classify_site(url)
+    if site == "douyin":
+        import douyin
+        info = douyin.resolve(url, cfg)
+        item = _item(info, url, cfg.get("prefer_h264", True))
+        _PARSE_CACHE[url] = (time.time(), item)
+        return item
+
+    opts = dict(base_opts(cfg))
+    opts.update({"skip_download": True, "extract_flat": False})
+    if not allow_playlist:
+        opts["noplaylist"] = True
+    if _is_playlist_url(url):
+        opts["extract_flat"] = "in_playlist"
+        opts["playlistend"] = 200
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if info is None:
+        raise ValueError("解析失败：没有返回视频信息（可能需要登录或 Cookie）")
+    if info.get("_type") == "playlist":
+        entries = [e for e in (info.get("entries") or []) if e]
+        items: list[dict] = []
+        for e in entries[:100]:
+            try:
+                if not e.get("url"):
+                    continue
+                items.append(_item(e, e.get("url") or url, cfg.get("prefer_h264", True),
+                                   playlist=info.get("title") or ""))
+            except Exception:
+                continue
+        if not items:
+            raise ValueError("合集里没有可下载的条目")
+        # 合集条目缺 formats 时，补一次真实解析（最多前 10 条）
+        if items and not (items[0]["data"].get("qualities") or [{}])[0].get("size"):
+            for i, it in enumerate(items[:10]):
+                try:
+                    full = parse_one(it["url"], cfg, allow_playlist=False)
+                    full["data"]["playlist"] = info.get("title") or ""
+                    items[i] = full
+                except Exception:
+                    pass
+        item = {"url": info.get("webpage_url") or url,
+                "data": {"title": info.get("title") or "合集",
+                         "thumbnail": info.get("thumbnail") or items[0]["data"].get("thumbnail") or "",
+                         "extractor": site_key(info, url),
+                         "duration": 0, "uploader": info.get("uploader") or "",
+                         "playlist": info.get("title") or "",
+                         "qualities": [{"value": "best", "label": "最高画质", "desc": "按条目自动", "size": 0}],
+                         "id": info.get("id") or ""},
+                "entries": items}
+        _PARSE_CACHE[url] = (time.time(), item)
+        return item
+
+    item = _item(info, url, cfg.get("prefer_h264", True))
+    _PARSE_CACHE[url] = (time.time(), item)
+    return item
+
+
+URL_RE = re.compile(r"https?://[^\s<>\"'）)\]】，。、]+", re.I)
+
+
+def extract_urls(text: str) -> list[str]:
+    text = text or ""
+    found = URL_RE.findall(text)
+    # 结尾标点清理
+    cleaned = []
+    for u in found:
+        u = u.rstrip(".,;:!?)]}\"'")
+        if u and u not in cleaned:
+            cleaned.append(u)
+    return cleaned
+
+
+def parse_text(text: str, cfg: dict | None = None) -> dict:
+    """解析粘贴的文本（可含多条链接 / 分享文案），返回 items + errors。"""
+    cfg = cfg or load_config()
+    urls = extract_urls(text)[:20]
+    items: list[dict] = []
+    errors: list[dict] = []
+    if not urls:
+        return {"items": [], "errors": [{"url": "", "message": "没有识别到链接，请粘贴以 http 开头的视频地址"}]}
+    for u in urls:
+        try:
+            item = parse_one(u, cfg)
+            if item.get("entries"):
+                items.extend([e for e in item["entries"] if e and e.get("url")])
+            else:
+                items.append(item)
+        except Exception as e:
+            msg = str(e)
+            msg = re.sub(r"^ERROR:\s*", "", msg)
+            errors.append({"url": u, "message": msg[:300]})
+            log(f"解析失败 {u} → {msg[:200]}")
+    # 去掉合集占位条目（entries 已展开）
+    items = [i for i in items if not i.get("entries")]
+    # 标记已下载
+    try:
+        from crawler.middlewares import normalize_url
+        from crawler.db import Store
+        store = Store(str(DB_PATH))
+        done = store.downloaded_norms()
+        for i in items:
+            i["downloaded"] = normalize_url(i.get("url") or "") in done
+        store.close()
+    except Exception:
+        pass
+    return {"items": items, "errors": errors}
+
+
+# --------------------------------------------------------------------------- 自检
+def self_check() -> dict:
+    ff = ffmpeg_path()
+    edge = edge_path()
+    cfg = load_config()
+    cookie_file = _cookie_file(cfg)
+    cookies_ok, cookies_count = False, 0
+    if cookie_file:
+        try:
+            n = 0
+            with open(cookie_file, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.strip() and not line.startswith("#"):
+                        n += 1
+            cookies_count = n
+            cookies_ok = n > 0
+        except Exception:
+            pass
+    free_gb = 0.0
+    try:
+        free_gb = round(shutil.disk_usage(cfg["download_dir"]).free / (1024 ** 3), 1)
+    except Exception:
+        pass
+    return {
+        "version": VERSION,
+        "yt_dlp": ytdlp_version(),
+        "ffmpeg_ok": bool(ff),
+        "ffmpeg": ff or "未找到",
+        "edge_ok": bool(edge),
+        "edge": edge or "未找到（抖音需要）",
+        "aria2": aria2_path() or "",
+        "cookies_ok": cookies_ok,
+        "cookies_count": cookies_count,
+        "free_gb": free_gb,
+        "data_dir": str(DATA_DIR),
+    }
+
+
+# --------------------------------------------------------------------------- 剪贴板
+def clipboard_text() -> str:
+    try:
+        CF_UNICODETEXT = 13
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if not user32.OpenClipboard(None):
+            return ""
+        try:
+            h = user32.GetClipboardData(CF_UNICODETEXT)
+            if not h:
+                return ""
+            ptr = kernel32.GlobalLock(h)
+            if not ptr:
+                return ""
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                kernel32.GlobalUnlock(h)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return ""
+
+
+# --------------------------------------------------------------------------- 在线更新
+def _runtime_site() -> Path:
+    base = APP_DIR if _writable(APP_DIR) else Path(os.environ.get("LOCALAPPDATA") or ".") / APP_NAME
+    d = base / "runtime" / "site"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def activate_runtime_site() -> None:
+    """把运行时 site 目录放到 sys.path 前面，实现 yt-dlp 热更新。"""
+    try:
+        site = _runtime_site()
+        if site.exists() and str(site) not in sys.path:
+            sys.path.insert(0, str(site))
+    except Exception:
+        pass
+
+
+activate_runtime_site()
+
+
+def check_ytdlp_update() -> dict:
+    cur = ytdlp_version()
+    try:
+        req = urllib.request.Request("https://pypi.org/pypi/yt-dlp/json",
+                                     headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        latest = data["info"]["version"]
+        return {"ok": True, "current": cur, "latest": latest,
+                "update": _vtuple(latest) > _vtuple(cur)}
+    except Exception as e:
+        return {"ok": False, "error": f"检查失败：{e}", "current": cur, "latest": cur, "update": False}
+
+
+def _vtuple(v: str) -> tuple:
+    parts = re.findall(r"\d+", str(v) or "")
+    return tuple(int(x) for x in parts[:4]) if parts else (0,)
+
+
+def install_ytdlp_update() -> dict:
+    """从 PyPI 下载 wheel 解压到 runtime/site。"""
+    chk = check_ytdlp_update()
+    if not chk.get("ok"):
+        return chk
+    latest = chk["latest"]
+    try:
+        import io
+        import zipfile
+        req = urllib.request.Request(f"https://pypi.org/pypi/yt-dlp/{latest}/json",
+                                     headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            meta = json.loads(r.read().decode("utf-8", "replace"))
+        url = ""
+        for f in meta.get("urls") or []:
+            if str(f.get("filename", "")).endswith(".whl"):
+                url = f.get("url") or ""
+                break
+        if not url:
+            return {"ok": False, "error": "PyPI 上没有找到 wheel 包"}
+        buf = io.BytesIO()
+        with urllib.request.urlopen(url, timeout=120) as r:
+            buf.write(r.read())
+        site = _runtime_site()
+        n = 0
+        with zipfile.ZipFile(buf) as z:
+            for info in z.infolist():
+                name = info.filename
+                if not name.startswith("yt_dlp/"):
+                    continue
+                dst = site / name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, open(dst, "wb") as out:
+                    out.write(src.read())
+                n += 1
+        log(f"yt-dlp 已更新到 {latest}（{n} 个文件）")
+        return {"ok": True, "version": latest, "files": n, "path": str(site)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def install_aria2() -> dict:
+    """从 GitHub Releases 下载 aria2 1.37.0。"""
+    try:
+        api = "https://api.github.com/repos/aria2/aria2/releases/latest"
+        req = urllib.request.Request(api, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        url = ""
+        for asset in data.get("assets") or []:
+            name = str(asset.get("name") or "")
+            if "win" in name.lower() and name.lower().endswith(".zip"):
+                url = asset.get("browser_download_url") or ""
+                break
+        if not url:
+            return {"ok": False, "error": "没有找到 Windows 版 aria2 压缩包"}
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with urllib.request.urlopen(url, timeout=120) as r:
+            buf.write(r.read())
+        target = bin_dir() / "aria2c.exe"
+        with zipfile.ZipFile(buf) as z:
+            for info in z.infolist():
+                if info.filename.endswith("aria2c.exe"):
+                    with z.open(info) as src, open(target, "wb") as out:
+                        out.write(src.read())
+                    break
+        if not target.exists():
+            return {"ok": False, "error": "压缩包里没有 aria2c.exe"}
+        save_config({"aria2_path": str(target)})
+        return {"ok": True, "path": str(target)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# --------------------------------------------------------------------------- 打开/定位
+def open_path(path: str) -> None:
+    if not path:
+        raise ValueError("路径为空")
+    if os.path.isdir(path):
+        os.startfile(path)  # noqa: S606
+        return
+    if os.path.exists(path):
+        os.startfile(path)  # noqa: S606
+        return
+    raise FileNotFoundError(f"文件不存在：{path}")
+
+
+def reveal_path(path: str) -> None:
+    p = path
+    if p and not os.path.isabs(p):
+        cfg = load_config()
+        cand = Path(cfg["download_dir"]) / p
+        if cand.exists():
+            p = str(cand)
+    if not p or not os.path.exists(p):
+        raise FileNotFoundError(f"文件不存在：{path}")
+    if os.path.isdir(p):
+        os.startfile(p)  # noqa: S606
+        return
+    subprocess.Popen(["explorer", "/select,", os.path.normpath(p)], close_fds=True)
+
+
+def thumb_cache_path(url: str) -> Path:
+    import hashlib
+    h = hashlib.sha1(url.encode("utf-8", "replace")).hexdigest()[:24]
+    return THUMB_DIR / f"{h}.img"
+
+
+def _thumb_referer(url: str) -> str:
+    h = (url or "").lower()
+    if "hdslb.com" in h or "bilibili" in h:
+        return "https://www.bilibili.com/"
+    if "douyinpic" in h or "douyinvod" in h or "douyin" in h:
+        return "https://www.douyin.com/"
+    if "xhscdn" in h:
+        return "https://www.xiaohongshu.com/"
+    if "kuaishou" in h:
+        return "https://www.kuaishou.com/"
+    if "ytimg" in h or "googlevideo" in h:
+        return "https://www.youtube.com/"
+    if "sinaimg" in h or "weibo" in h:
+        return "https://weibo.com/"
+    return ""
+
+
+def fetch_thumb(url: str) -> tuple[bytes, str]:
+    """带磁盘缓存的封面抓取，失败返回空，不抛异常。"""
+    if not url:
+        return b"", ""
+    p = thumb_cache_path(url)
+    meta = p.with_suffix(".meta")
+    if p.exists() and p.stat().st_size > 0:
+        ctype = "image/jpeg"
+        try:
+            ctype = meta.read_text(encoding="utf-8-sig") or ctype
+        except Exception:
+            pass
+        return p.read_bytes(), ctype
+    headers = {"User-Agent": UA, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8"}
+    ref = _thumb_referer(url)
+    if ref:
+        headers["Referer"] = ref
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=12) as r:
+                data = r.read(4 * 1024 * 1024)
+                ctype = r.headers.get("Content-Type") or "image/jpeg"
+            if data:
+                try:
+                    p.write_bytes(data)
+                    meta.write_text(ctype, encoding="utf-8-sig")
+                except Exception:
+                    pass
+                return data, ctype
+        except Exception as e:
+            log(f"封面抓取失败（{attempt + 1}/2）{url[:80]} → {e}")
+    return b"", ""
+
+

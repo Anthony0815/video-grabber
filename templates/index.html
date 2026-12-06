@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>视频下载器 · v{{ version }}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="aurora" aria-hidden="true"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div>
+
+  <header class="nav">
+    <div class="brand">
+      <span class="brand-mark" data-icon="radar"></span>
+      <div class="brand-text">
+        <strong>视频下载器</strong>
+        <small>CRAWLER ENGINE · v{{ version }}</small>
+      </div>
+    </div>
+    <div class="nav-right">
+      <span class="pill" id="enginePill">yt-dlp</span>
+      <span class="pill pill-ok"><span class="dot"></span>本地运行</span>
+      <button class="icon-btn" id="themeBtn" type="button" title="切换主题"></button>
+      <button class="kbd-hint" id="paletteBtn" type="button"><span data-icon="command"></span> Ctrl K</button>
+      <button class="btn ghost small" id="toolsBtn" type="button"><span data-icon="settings-2"></span> 工具箱</button>
+    </div>
+  </header>
+
+  <section class="stats-strip" id="statsStrip">
+    <div class="stat"><span class="stat-ic" data-icon="download"></span><div><b id="statToday">0</b><small>今日下载</small></div></div>
+    <div class="stat"><span class="stat-ic" data-icon="history"></span><div><b id="statTotal">0</b><small>累计下载</small></div></div>
+    <div class="stat"><span class="stat-ic" data-icon="hard-drive"></span><div><b id="statBytes">0 B</b><small>累计体积</small></div></div>
+    <div class="stat"><span class="stat-ic" data-icon="gauge"></span><div><b id="statQueue">空闲</b><small>队列状态</small></div></div>
+  </section>
+
+  <main class="layout">
+    <div class="main-col">
+      <section class="hero">
+        <div class="hero-badge"><span data-icon="sparkles"></span> 抖音 · B站 · 快手 · 小红书 · YouTube 等 1000+ 站点 · 支持合集</div>
+        <h1>粘贴链接，<span class="grad">一键保存视频</span></h1>
+        <p class="sub">自动识别分享文案、拖入 txt、整页合集批量抓取。全部在本机完成，不上传任何数据。</p>
+
+        <div class="composer" id="composer">
+          <div class="drop-hint" id="dropHint"><span data-icon="upload"></span> 松开以导入链接文件</div>
+          <textarea id="urlInput" rows="2" spellcheck="false"
+            placeholder="粘贴视频链接或分享文案，多条换行粘贴；也可以把 .txt 拖进来&#10;例如：https://www.douyin.com/video/..."></textarea>
+          <div class="composer-actions">
+            <button class="btn ghost" id="importBtn" type="button"><span data-icon="file-text"></span> 导入 txt</button>
+            <button class="btn ghost" id="pasteBtn" type="button"><span data-icon="clipboard-paste"></span> 粘贴</button>
+            <label class="watch-toggle" title="复制视频链接后自动解析">
+              <input id="clipboardWatch" type="checkbox">
+              <span class="watch-track"><span class="watch-thumb"></span></span>
+              <span class="watch-label"><span data-icon="clipboard"></span> 剪贴板监听</span>
+            </label>
+            <button class="btn primary" id="parseBtn" type="button">
+              <span data-icon="zap"></span><span class="btn-label">解析链接</span><span class="spinner" hidden></span>
+            </button>
+          </div>
+          <input type="file" id="fileInput" accept=".txt,.csv,text/plain" hidden>
+        </div>
+        <div class="hints">
+          <span><span data-icon="keyboard"></span> Ctrl+Enter 解析</span><span class="sep">·</span>
+          <span>最多 20 条 / 合集 200 条</span><span class="sep">·</span>
+          <label class="checkline tiny"><input id="autoParse" type="checkbox" checked><span>粘贴后自动解析</span></label>
+        </div>
+      </section>
+
+      <section id="parseSection" class="panel" hidden>
+        <div class="panel-head">
+          <div><h2><span data-icon="list-video"></span> 解析结果</h2><p id="parseSummary">—</p></div>
+          <div class="head-actions">
+            <label class="checkline tiny"><input id="selectAll" type="checkbox"><span>全选</span></label>
+            <button class="btn ghost small" id="clearParseBtn" type="button"><span data-icon="x"></span> 清空</button>
+            <button class="btn primary small" id="downloadSelectedBtn" type="button"><span data-icon="download"></span> 下载所选</button>
+            <button class="btn primary small ghosted" id="downloadAllBtn" type="button">全部下载</button>
+          </div>
+        </div>
+        <div id="parseList" class="parse-list"></div>
+        <div id="parseErrors" class="errors" hidden></div>
+      </section>
+
+      <section class="panel" id="tasksSection">
+        <div class="panel-head">
+          <div><h2><span data-icon="arrow-down-to-line"></span> 下载队列</h2><p id="taskSummary">暂无任务</p></div>
+          <div class="head-actions">
+            <span class="badge" id="activeBadge" hidden>0 个进行中</span>
+            <button class="btn ghost small" id="pauseBtn" type="button"><span data-icon="pause"></span> 暂停排队</button>
+            <button class="btn ghost small" id="retryAllBtn" type="button"><span data-icon="refresh-cw"></span> 重试失败</button>
+            <button class="btn ghost small" id="clearFinishedBtn" type="button"><span data-icon="check-check"></span> 清理已完成</button>
+          </div>
+        </div>
+        <div id="taskList" class="task-list">
+          <div class="empty" id="taskEmpty">
+            <div class="empty-ico" data-icon="arrow-down-to-line"></div>
+            <p>下载任务会出现在这里</p><small>粘贴链接并解析后，选择清晰度即可开始</small>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel crawler" id="crawlerSection">
+        <div class="panel-head">
+          <div><h2><span data-icon="radar"></span> 爬虫控制台</h2><p id="crSummary">调度器 · 中间件 · 站点健康度</p></div>
+          <div class="head-actions">
+            <label class="checkline tiny"><input id="crawlerThrottle" type="checkbox" checked><span>自适应限速</span></label>
+            <button class="btn ghost small" id="crawlerRefreshBtn" type="button"><span data-icon="refresh-cw"></span> 刷新</button>
+          </div>
+        </div>
+        <div class="cr-metrics" id="crMetrics">
+          <div class="cr-metric"><b id="crRpm">0</b><small>请求/分钟</small></div>
+          <div class="cr-metric"><b id="crReq">0</b><small>总请求</small></div>
+          <div class="cr-metric"><b id="crOk">—</b><small>成功率</small></div>
+          <div class="cr-metric"><b id="crAvg">—</b><small>平均延迟</small></div>
+          <div class="cr-metric"><b id="crDedup">0</b><small>去重拦截</small></div>
+        </div>
+        <div class="cr-body">
+          <div class="cr-col">
+            <h3 class="cr-title"><span data-icon="globe"></span> 站点队列与节流</h3>
+            <div class="cr-table-wrap"><table class="cr-table" id="crSites">
+              <thead><tr><th>站点</th><th>并发</th><th>延迟</th><th>成功/失败</th><th>平均 ms</th><th>冷却</th><th></th></tr></thead>
+              <tbody><tr><td colspan="7" class="cr-empty">加载中…</td></tr></tbody>
+            </table></div>
+          </div>
+          <div class="cr-col">
+            <h3 class="cr-title"><span data-icon="activity"></span> 事件流</h3>
+            <ul class="cr-events" id="crEvents"><li class="cr-empty">暂无事件</li></ul>
+          </div>
+        </div>
+        <div class="cr-foot">
+          <span class="cr-chip" id="crMiddlewares">中间件：—</span>
+          <span class="cr-chip" id="crPipeline">管线：—</span>
+          <span class="cr-chip" id="crDb">SQLite frontier</span>
+        </div>
+      </section>
+
+      <section class="panel" id="historySection">
+        <div class="panel-head">
+          <div><h2><span data-icon="history"></span> 最近完成</h2><p>本地记录，重启仍在</p></div>
+          <div class="head-actions">
+            <div class="search-box"><span data-icon="search"></span><input id="historySearch" type="text" placeholder="搜索标题 / 链接"></div>
+            <button class="btn ghost small" id="exportHistoryBtn" type="button"><span data-icon="external-link"></span> 导出</button>
+            <button class="btn ghost small" id="clearHistoryBtn" type="button"><span data-icon="trash-2"></span> 清空</button>
+          </div>
+        </div>
+        <div class="chip-row" id="historyChips"></div>
+        <div id="historyList" class="history-list">
+          <div class="empty small" id="historyEmpty"><p>还没有下载记录</p></div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="side-col">
+      <section class="panel settings">
+        <div class="panel-head"><h2><span data-icon="settings-2"></span> 下载设置</h2></div>
+        <label class="field"><span>保存目录</span>
+          <div class="inline"><input id="downloadDir" type="text" spellcheck="false" placeholder="默认：程序目录\downloads">
+          <button class="btn ghost small" id="openDirBtn" type="button"><span data-icon="folder-open"></span></button></div>
+        </label>
+        <label class="field"><span>同时下载数 <em id="concurrentVal">3</em></span>
+          <input id="concurrent" type="range" min="1" max="8" step="1" value="3"></label>
+        <label class="field"><span>分片并发 <em id="fragmentsVal">4</em></span>
+          <input id="fragments" type="range" min="1" max="16" step="1" value="4">
+          <small class="hint">分片视频同时抓几段，越高越快。</small></label>
+        <label class="field"><span>限速 <em id="speedLimitVal">不限</em></span>
+          <input id="speedLimit" type="range" min="0" max="50" step="1" value="0">
+          <small class="hint">0 = 不限速；单位 MB/s，避免占满带宽。</small></label>
+        <label class="field"><span>失败重试 <em id="maxRetriesVal">4</em></span>
+          <input id="maxRetries" type="range" min="0" max="8" step="1" value="4">
+          <small class="hint">指数退避重试，最长等 30 秒；403/404 不重试。</small></label>
+        <label class="field"><span>单站并发 <em id="domainLimitVal">3</em></span>
+          <input id="domainLimit" type="range" min="1" max="6" step="1" value="3">
+          <small class="hint">同一网站同时最多几个请求，防触发风控。</small></label>
+        <div class="field"><span>编码兼容</span>
+          <label class="checkline"><input id="preferH264" type="checkbox" checked><span>优先 H.264（推荐）</span></label>
+          <small class="hint">关闭后优先 AV1/HEVC，体积小但部分播放器打不开。</small></div>
+        <div class="field"><span>附加选项</span>
+          <label class="checkline"><input id="subtitles" type="checkbox"><span>下载字幕（中文/英文，同名 .srt）</span></label>
+          <label class="checkline"><input id="autoOpen" type="checkbox"><span>单个任务完成后自动打开文件</span></label>
+          <label class="checkline"><input id="notify" type="checkbox" checked><span>完成时浏览器通知</span></label>
+        </div>
+        <label class="field"><span>代理（可选）</span>
+          <input id="proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890"></label>
+        <div class="field"><span>aria2 极速</span>
+          <label class="checkline"><input id="turbo" type="checkbox"><span>启用 aria2 多线程加速（实验）</span></label>
+          <button class="btn ghost small block" id="aria2Btn" type="button"><span data-icon="zap"></span> 安装 aria2</button>
+          <small class="hint" id="aria2Hint">未检测到 aria2</small></div>
+        <button class="btn primary block" id="saveConfigBtn" type="button"><span data-icon="check"></span> 保存设置</button>
+      </section>
+
+      <section class="panel settings">
+        <div class="panel-head"><h2><span data-icon="shield-check"></span> Cookie 设置</h2><span class="tag">抖音必填</span></div>
+        <label class="field"><span>从浏览器读取</span>
+          <select id="cookiesBrowser"><option value="">不使用</option><option value="edge">Microsoft Edge</option>
+          <option value="chrome">Google Chrome</option><option value="firefox">Firefox</option><option value="brave">Brave</option></select></label>
+        <label class="field"><span>cookies.txt 路径（优先）</span>
+          <input id="cookiesFile" type="text" spellcheck="false" placeholder="C:\Users\你\Desktop\cookies.txt"></label>
+        <button class="btn primary block" id="loginDouyinBtn" type="button"><span data-icon="log-in"></span> 登录抖音，自动填 Cookie</button>
+        <p class="login-status" id="loginStatus"></p>
+        <p class="note">弹出抖音登录窗口，扫码后自动导出 cookies.txt。不用装扩展，登录状态会记住。</p>
+        <button class="btn ghost block" id="saveCookieBtn" type="button">保存 Cookie 设置</button>
+      </section>
+
+      <section class="panel notice" id="toolsPanel">
+        <h3><span data-icon="terminal-square"></span> 工具箱</h3>
+        <div class="tools">
+          <button class="btn ghost small" id="selfCheckBtn" type="button"><span data-icon="shield-check"></span> 环境自检</button>
+          <button class="btn ghost small" id="logsBtn" type="button"><span data-icon="terminal-square"></span> 运行日志</button>
+          <button class="btn ghost small" id="updateBtn" type="button"><span data-icon="refresh-cw"></span> 检查更新</button>
+        </div>
+        <pre class="tool-output" id="toolOutput" hidden></pre>
+        <div class="notice-meta">
+          <span>yt-dlp <b id="ytdlpVer">—</b></span><span>ffmpeg <b id="ffmpegState">—</b></span><span>版本 <b id="appVer">—</b></span>
+        </div>
+      </section>
+
+      <section class="panel notice">
+        <h3>使用须知</h3>
+        <p>仅用于下载你有权保存的内容，遵守平台条款与版权法规，勿二次传播或商用。</p>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footer"><span>本地运行 · 数据不上传</span><span class="sep">·</span><span>请尊重版权</span></footer>
+
+  <div id="toastStack" class="toast-stack"></div>
+
+  <div id="drawer" class="drawer" hidden>
+    <div class="drawer-head"><strong id="drawerTitle">运行日志</strong>
+      <button class="btn ghost small" id="drawerClose" type="button"><span data-icon="x"></span> 关闭</button></div>
+    <pre id="drawerBody" class="drawer-body"></pre>
+  </div>
+
+  <div id="palette" class="palette" hidden>
+    <div class="palette-box">
+      <div class="palette-input"><span data-icon="search"></span><input id="paletteInput" type="text" placeholder="输入命令…（↑↓ 选择，Enter 执行，Esc 关闭）"></div>
+      <div id="paletteList" class="palette-list"></div>
+    </div>
+  </div>
+
+  <script src="/static/icons.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
