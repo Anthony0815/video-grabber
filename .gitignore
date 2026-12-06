@@ -50,3 +50,7 @@ _*.py
 !engine.py
 !browser.py
 !douyin.py
+
+_v503_*.png
+_dbg*.py
+_v50*.py

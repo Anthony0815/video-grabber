@@ -797,6 +797,34 @@
     } catch (e) { toast('自检失败', 'err'); }
   }
 
+  async function openDataDir() {
+    try {
+      const d = await api('/api/open-data-dir', { method: 'POST', body: {} });
+      toast('已打开数据目录', 'ok');
+      showDrawer('数据目录', [`数据目录  ${d.path}`, `程序目录  ${d.app_dir}`, '', '配置、日志、Cookie、任务库、封面缓存都在数据目录里；', '桌面只保留一个 exe，不再产生任何文件。'].join('\n'));
+    } catch (e) { toast('打开失败：' + e.message, 'err'); }
+  }
+
+  async function cleanupJunk() {
+    try {
+      const d = await api('/api/cleanup', { method: 'POST', body: {} });
+      if (!d.ok) { toast(d.error || '清理失败', 'err'); return; }
+      const moved = (d.moved || []);
+      if (!moved.length) {
+        toast('桌面很干净，没有需要清理的残留');
+      } else {
+        toast('已清理 ' + moved.length + ' 项残留', 'ok');
+      }
+      showDrawer('清理残留', [
+        `程序目录  ${d.app_dir}`,
+        `数据目录  ${d.data_dir}`,
+        '',
+        moved.length ? '已处理：' + moved.join('、') : '没有发现历史版本留下的文件',
+        d.stale_runtime ? `清理解包残留 ${d.stale_runtime} 个` : '',
+      ].filter(Boolean).join('\n'));
+    } catch (e) { toast('清理失败：' + e.message, 'err'); }
+  }
+
   async function showLogs() {
     try {
       const d = await api('/api/logs?lines=400');
@@ -1031,6 +1059,8 @@
     $('#selfCheckBtn').onclick = selfCheck;
     $('#logsBtn').onclick = showLogs;
     $('#updateBtn').onclick = checkUpdate;
+    $('#dataDirBtn').onclick = openDataDir;
+    $('#cleanupBtn').onclick = cleanupJunk;
     $('#loginDouyinBtn').onclick = startLogin;
     $('#drawerClose').onclick = () => { $('#drawer').hidden = true; };
     $('#historySearch').oninput = (e) => { state.historyQuery = e.target.value; renderHistory(); };

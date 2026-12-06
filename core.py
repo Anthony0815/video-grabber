@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -22,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.2"
+VERSION = "5.0.3"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
 
@@ -62,11 +63,25 @@ def _writable(p: Path) -> bool:
 
 
 def _data_dir() -> Path:
-    if _writable(APP_DIR):
-        return APP_DIR
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME
-    base.mkdir(parents=True, exist_ok=True)
-    return base
+    """用户数据目录：一律放 %LOCALAPPDATA%\\VideoGrabber，绝不往 exe 所在目录（常常是桌面）写。
+    可用环境变量 VG_DATA_DIR 覆盖（便携模式/测试用）。"""
+    env = (os.environ.get("VG_DATA_DIR") or "").strip()
+    if env:
+        p = Path(env)
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except Exception:
+            pass
+    for base in (os.environ.get("LOCALAPPDATA"), os.environ.get("APPDATA"), None):
+        root = Path(base) if base else Path.home() / ".videograbber"
+        p = root / APP_NAME
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except Exception:
+            continue
+    return APP_DIR
 
 
 DATA_DIR = _data_dir()
@@ -76,12 +91,182 @@ LOG_PATH = DATA_DIR / "app.log"
 CACHE_DIR = DATA_DIR / "cache"
 THUMB_DIR = CACHE_DIR / "thumbs"
 PROFILE_DIR = DATA_DIR / "login-profile"
+RUNTIME_DIR = DATA_DIR / "runtime"
 PORT_FILE = DATA_DIR / "devtools-port.txt"
 COOKIE_PATH = DATA_DIR / "cookies.txt"
 
-for _d in (CACHE_DIR, THUMB_DIR, PROFILE_DIR):
+for _d in (CACHE_DIR, THUMB_DIR, PROFILE_DIR, RUNTIME_DIR):
     try:
         _d.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------- 垃圾桶
+_LEGACY_FILES = ("config.json", "app.log", "data.db", "data.db-wal", "data.db-shm",
+                 "cookies.txt", "devtools-port.txt", "spawn.log", "apply_update.ps1",
+                 "history.json", "tasks.json")
+_LEGACY_DIRS = ("cache", "login-profile", "update", "runtime", "downloads")
+# 这次启动没删掉、需要后台重试删除的路径（被 Edge / 杀软短暂占用）
+_PENDING_RM: list = []
+
+
+def _rm(path: Path) -> bool:
+    try:
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        elif path.exists():
+            path.unlink(missing_ok=True)
+        return not path.exists()
+    except Exception:
+        return False
+
+
+def _move_to_data(src: Path, dst_root: Path) -> None:
+    """把旧版本留在 exe 旁边的数据搬到新数据目录；同名则保留新目录里的（更权威）。"""
+    dst = dst_root / src.name
+    try:
+        if src.is_dir():
+            if not dst.exists():
+                shutil.move(str(src), str(dst))
+            else:
+                _rm(src)
+        else:
+            if not dst.exists():
+                shutil.move(str(src), str(dst))
+            else:
+                src.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def close_stale_browsers(paths) -> int:
+    """关掉还挂在旧 profile 目录上的 Edge/Chrome（旧版本登录窗口），否则目录删不掉。"""
+    killed = 0
+    for p in paths:
+        try:
+            if not Path(p).exists():
+                continue
+        except Exception:
+            continue
+        ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
+              "Where-Object { $_.CommandLine -and $_.CommandLine.Contains('%s') } | "
+              "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+              % str(p).replace("'", "''"))
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+                           capture_output=True, timeout=25,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            killed += 1
+            time.sleep(0.5)
+        except Exception:
+            continue
+    return killed
+
+
+def migrate_legacy_data() -> list:
+    """清理历史版本丢在 exe 目录（典型是桌面）的垃圾，并把有效数据搬到 DATA_DIR。
+    返回处理过的路径名字列表（给日志用）。"""
+    done = []
+    if APP_DIR.resolve() == DATA_DIR.resolve():
+        return done
+    # 旧版登录窗口还开着时，profile 目录会被 Edge 锁住 → 先杀掉挂在旧目录上的浏览器
+    close_stale_browsers([APP_DIR / n for n in _LEGACY_DIRS if (APP_DIR / n).exists()])
+    for name in _LEGACY_FILES:
+        p = APP_DIR / name
+        if p.exists():
+            _move_to_data(p, DATA_DIR)
+            done.append(name)
+    for name in _LEGACY_DIRS:
+        p = APP_DIR / name
+        if p.exists():
+            _move_to_data(p, DATA_DIR)
+            done.append(name + "/")
+            if p.exists():  # 没删干净（被占用），登记后台重试
+                _PENDING_RM.append(p)
+    # 自更新留下的旧 exe / 脚本
+    for p in list(APP_DIR.glob("*.old.exe")):
+        if _rm(p):
+            done.append(p.name)
+    # 旧版 onefile 解包目录（--runtime-tmpdir . 时代留下的 _MEIxxxx）
+    for p in list(APP_DIR.glob("_MEI*")):
+        if p.is_dir():
+            if _rm(p):
+                done.append(p.name + "/")
+            else:
+                _PENDING_RM.append(p)
+    return done
+
+
+def clean_data_junk(thumb_days: int = 14) -> int:
+    """清掉数据目录里的历史垃圾：旧 profile 备份、_MEI 残留、过期封面缓存。"""
+    removed = 0
+    for name in ("login-profile-old", "login-profile.old", "profile.old", "tmp", "tmp_q", "release", "build", "dist"):
+        p = DATA_DIR / name
+        if p.exists() and _rm(p):
+            removed += 1
+    for p in list(DATA_DIR.glob("*.old")) + list(DATA_DIR.glob("_MEI*")) + list(DATA_DIR.glob("*.old.exe")):
+        if _rm(p):
+            removed += 1
+    cutoff = time.time() - thumb_days * 86400
+    try:
+        for p in THUMB_DIR.glob("*"):
+            try:
+                if p.is_file() and p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return removed
+
+
+def clean_stale_runtime(max_age: float = 3600.0) -> int:
+    """清理 1 小时前的 PyInstaller 解包残留（进程被强杀时留下的 _MEIxxxx）。"""
+    removed = 0
+    now = time.time()
+    roots = [RUNTIME_DIR, Path(tempfile.gettempdir()), APP_DIR]
+    # 绝对不能删掉"自己正在用的"解包目录，否则静态资源当场 404
+    meipass = getattr(sys, "_MEIPASS", None)
+    mine = set()
+    mine_name = ""
+    if meipass:
+        try:
+            mine.add(Path(meipass).resolve())
+            mine_name = Path(meipass).name.lower()
+        except Exception:
+            pass
+    seen = set()
+    for root in roots:
+        try:
+            if not root.exists():
+                continue
+        except Exception:
+            continue
+        for p in root.glob("_MEI*"):
+            try:
+                key = str(p).lower()
+                if key in seen or not p.is_dir():
+                    continue
+                seen.add(key)
+                if mine and p.resolve() in mine:
+                    continue
+                if mine_name and p.name.lower() == mine_name:
+                    continue
+                if now - p.stat().st_mtime > max(max_age, 60) and _rm(p):
+                    removed += 1
+            except Exception:
+                continue
+    return removed
+
+
+def rotate_log(max_bytes: int = 4 * 1024 * 1024) -> None:
+    try:
+        if LOG_PATH.exists() and LOG_PATH.stat().st_size > max_bytes:
+            old = LOG_PATH.with_suffix(".log.1")
+            old.unlink(missing_ok=True)
+            LOG_PATH.rename(old)
     except Exception:
         pass
 
@@ -853,8 +1038,7 @@ def clipboard_text() -> str:
 
 # --------------------------------------------------------------------------- 在线更新
 def _runtime_site() -> Path:
-    base = APP_DIR if _writable(APP_DIR) else Path(os.environ.get("LOCALAPPDATA") or ".") / APP_NAME
-    d = base / "runtime" / "site"
+    d = RUNTIME_DIR / "site"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
@@ -1292,7 +1476,8 @@ def cleanup_update_leftovers() -> None:
                 left = list(APP_DIR.glob("*.old.exe"))
             except Exception:
                 pass
-            if not left:
+            pending = [p for p in list(_PENDING_RM) if p.exists()]
+            if not left and not pending:
                 break
             for p in left:
                 try:
@@ -1300,7 +1485,11 @@ def cleanup_update_leftovers() -> None:
                     log(f"清理旧版本文件 {p.name}")
                 except Exception:
                     pass
+            for p in pending:
+                if _rm(p):
+                    log(f"清理遗留目录 {p.name}")
             time.sleep(2)
+        _PENDING_RM.clear()
 
     try:
         upd = APP_DIR / "update"
@@ -1310,7 +1499,7 @@ def cleanup_update_leftovers() -> None:
                     p.unlink()
                 except Exception:
                     pass
-        if list(APP_DIR.glob("*.old.exe")):
+        if list(APP_DIR.glob("*.old.exe")) or [p for p in _PENDING_RM if p.exists()]:
             threading.Thread(target=_clean, daemon=True).start()
     except Exception:
         pass

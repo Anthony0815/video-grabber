@@ -26,7 +26,8 @@ from flask import (Flask, Response, jsonify, render_template, request, send_file
 import core
 import engine as engine_mod
 
-app = Flask(__name__, static_folder="static", template_folder="templates")
+_RES = core.resource_dir()
+app = Flask(__name__, static_folder=str(_RES / "static"), template_folder=str(_RES / "templates"))
 APP_STARTED_AT = int(time.time())
 app.config["JSON_AS_ASCII"] = False
 app.json.ensure_ascii = False
@@ -478,6 +479,39 @@ def api_reveal():
     return jsonify({"ok": ok})
 
 
+@app.post("/api/open-data-dir")
+def api_open_data_dir():
+    path = str(core.DATA_DIR)
+    os.makedirs(path, exist_ok=True)
+    core.open_path(path)
+    return jsonify({"ok": True, "path": path, "app_dir": str(core.APP_DIR)})
+
+
+@app.post("/api/cleanup")
+def api_cleanup():
+    """清掉 exe 目录（桌面）里历史版本留下的垃圾，并把还能用的数据迁移到数据目录。"""
+    result = {"ok": True, "data_dir": str(core.DATA_DIR), "app_dir": str(core.APP_DIR),
+              "moved": [], "stale_runtime": 0, "size_freed": 0}
+    try:
+        app_dir = core.APP_DIR
+        before = 0
+        for name in list(core._LEGACY_FILES) + [n for n in core._LEGACY_DIRS if (app_dir / n).exists()]:
+            p = app_dir / name
+            if p.exists():
+                try:
+                    before += p.stat().st_size if p.is_file() else sum(
+                        f.stat().st_size for f in p.rglob("*") if f.is_file())
+                except Exception:
+                    pass
+        result["moved"] = core.migrate_legacy_data()
+        result["stale_runtime"] = core.clean_stale_runtime(0)
+        result["size_freed"] = before
+        core.log("手动清理残留：" + ("、".join(result["moved"]) or "无遗留文件"))
+    except Exception as e:
+        result.update(ok=False, error=str(e))
+    return jsonify(result)
+
+
 # --------------------------------------------------------------------- 登录
 _LOGIN = {"state": "idle", "message": "未登录", "thread": None}
 
@@ -566,6 +600,25 @@ def main(argv=None) -> int:
         return 0
 
     core.activate_runtime_site()
+    core.rotate_log()
+    try:
+        cleaned = core.migrate_legacy_data()
+        if cleaned:
+            core.log("已清理 exe 目录残留：" + "、".join(cleaned[:12]) + ("…" if len(cleaned) > 12 else ""))
+    except Exception as e:
+        core.log(f"迁移旧数据失败：{e}")
+    try:
+        n = core.clean_stale_runtime()
+        if n:
+            core.log(f"已清理 {n} 个解包残留目录")
+    except Exception:
+        pass
+    try:
+        n2 = core.clean_data_junk()
+        if n2:
+            core.log(f"已清理 {n2} 项数据目录垃圾")
+    except Exception:
+        pass
     core.cleanup_update_leftovers()
     get_engine()
     url = f"http://{args.host}:{port}"

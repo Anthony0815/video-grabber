@@ -77,7 +77,9 @@ def _pyinstaller_args(onedir: bool) -> list[str]:
     if onedir:
         args += ["--onedir"]
     else:
-        args += ["--onefile", "--runtime-tmpdir", "."]
+        # 不用 --runtime-tmpdir .：那会把 _MEIxxxx 解包目录丢到 exe 旁边（桌面），
+        # 改用系统临时目录，程序退出自动删除，异常退出由启动时的 clean_stale_runtime() 兜底。
+        args += ["--onefile"]
     args.append(str(ROOT / "app.py"))
     return args
 

@@ -287,6 +287,22 @@ B站把 CDN 下发到 PCDN 边缘节点，你的网络到那个节点不通。v5
 </details>
 
 <details>
+<summary><b>运行时会在桌面/程序目录留下文件吗？（v5.0.3 起不会）</b></summary>
+
+不会。v5.0.3 把**所有用户数据**挪到了独立的数据目录，程序目录只留一个 exe：
+
+| 位置 | 内容 |
+|---|---|
+| 程序目录（常在桌面） | 只有 `VideoGrabber.exe` |
+| `%LOCALAPPDATA%\VideoGrabber` | `config.json`、`app.log`、`data.db`、`cookies.txt`、`login-profile\`、`cache\`、`runtime\` |
+
+- 从老版本升级时，第一次启动会自动把桌面上的 `config.json`、`app.log`、`data.db*`、`cookies.txt`、`login-profile`、`cache`、`update`、`*.old.exe`、`_MEIxxxx` 搬走或删掉，日志里会打印「已清理 exe 目录残留：…」。
+- 如果旧登录窗口还占用 profile，程序会先结束挂在该目录上的 Edge/Chrome 再删；删不掉会后台每 2 秒重试。
+- 想手动再清一遍：工具箱 →「清理残留」；想看看数据在哪：工具箱 →「数据目录」。
+- 便携用法：设环境变量 `VG_DATA_DIR=D:\某目录` 再启动，所有数据就跟着 U 盘走。
+</details>
+
+<details>
 <summary><b>手机能用吗</b></summary>
 
 可以。界面是响应式的，但服务跑在电脑上。手机连同一个 WiFi，访问 `http://电脑IP:8765`。默认只监听 127.0.0.1，需要局域网访问时用 `python app.py --host 0.0.0.0` 并放行防火墙。
