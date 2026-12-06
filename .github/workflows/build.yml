@@ -1,0 +1,31 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Syntax check
+        run: |
+          python -m py_compile app.py core.py engine.py browser.py douyin.py
+          python -m compileall -q crawler
+
+      - name: Import smoke test
+        run: |
+          python -c "import core, engine, crawler.db, crawler.frontier, crawler.middlewares, crawler.pipeline, crawler.stats; print('ok', core.VERSION)"
