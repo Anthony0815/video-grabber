@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.3"
+VERSION = "5.0.4"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
 
@@ -222,6 +222,24 @@ def clean_data_junk(thumb_days: int = 14) -> int:
     return removed
 
 
+def _dir_in_use(path: Path) -> bool:
+    """目录里的 DLL 正被进程映射时无法改名，用改名探测判断'是否还在用'。"""
+    probe = path.with_name(path.name + ".probe")
+    try:
+        os.rename(str(path), str(probe))
+    except OSError:
+        return True
+    try:
+        os.rename(str(probe), str(path))
+    except OSError:
+        try:
+            _rm(probe)
+        except Exception:
+            pass
+        return False
+    return False
+
+
 def clean_stale_runtime(max_age: float = 3600.0) -> int:
     """清理 1 小时前的 PyInstaller 解包残留（进程被强杀时留下的 _MEIxxxx）。"""
     removed = 0
@@ -254,7 +272,7 @@ def clean_stale_runtime(max_age: float = 3600.0) -> int:
                     continue
                 if mine_name and p.name.lower() == mine_name:
                     continue
-                if now - p.stat().st_mtime > max(max_age, 60) and _rm(p):
+                if now - p.stat().st_mtime > max(max_age, 600) and not _dir_in_use(p) and _rm(p):
                     removed += 1
             except Exception:
                 continue
