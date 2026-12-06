@@ -15,13 +15,14 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.0"
+VERSION = "5.0.2"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
 
@@ -147,6 +148,8 @@ DEFAULT_CONFIG = {
                      "xiaohongshu": 0.5, "kuaishou": 0.4, "twitter": 0.4, "tiktok": 0.4, "generic": 0.2},
     "priority_boost": 50,
     "parse_cache_ttl": 600,
+    # 自更新加速：留空则自动依次尝试公共镜像
+    "update_mirror": "",
 }
 
 
@@ -962,6 +965,416 @@ def install_aria2() -> dict:
         return {"ok": True, "path": str(target)}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+# ---------------------------------------------------------------- 应用自更新
+GITHUB_REPO = "Anthony0815/video-grabber"
+RELEASES_LATEST = "https://api.github.com/repos/%s/releases/latest" % GITHUB_REPO
+UPDATE_ASSET = "VideoGrabber.exe"
+UPDATE_PAGE = "https://github.com/%s/releases/latest" % GITHUB_REPO
+_UPDATE_CACHE: dict = {"t": 0.0, "data": None}
+
+UPDATE_PS1 = r"""$ErrorActionPreference = 'SilentlyContinue'
+Start-Sleep -Seconds 2
+$target = '@TARGET@'
+$new = '@NEW@'
+$log = Join-Path $PSScriptRoot 'update.log'
+"[$(Get-Date -Format s)] waiting for old process" | Out-File -FilePath $log -Encoding utf8 -Append
+for ($i = 0; $i -lt 120; $i++) {
+    try {
+        $fs = [System.IO.File]::Open($target, 'Open', 'ReadWrite', 'None')
+        $fs.Close()
+        break
+    } catch { Start-Sleep -Milliseconds 500 }
+}
+try {
+    Copy-Item -LiteralPath $new -Destination $target -Force -ErrorAction Stop
+    "[$(Get-Date -Format s)] replaced, starting new build" | Out-File -FilePath $log -Encoding utf8 -Append
+    Start-Process -FilePath $target
+} catch {
+    "[$(Get-Date -Format s)] replace failed: $($_.Exception.Message)" | Out-File -FilePath $log -Encoding utf8 -Append
+}
+Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+"""
+
+
+def _human_bytes(n: float) -> str:
+    step = 1024.0
+    v = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if v < step or unit == "GB":
+            return ("%.1f %s" % (v, unit)) if unit != "B" else ("%d B" % int(v))
+        v /= step
+    return "%.1f GB" % v
+
+
+UPDATE_MIRRORS = ("https://gh-proxy.com/", "https://ghfast.top/", "https://ghproxy.net/")
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_STATE = {"state": "idle", "source": "", "progress": 0, "total": 0,
+                 "message": "", "error": "", "version": ""}
+
+
+def update_state() -> dict:
+    with _UPDATE_LOCK:
+        return dict(_UPDATE_STATE)
+
+
+def _set_update_state(**kw) -> None:
+    with _UPDATE_LOCK:
+        _UPDATE_STATE.update(kw)
+
+
+def _join_mirror(prefix: str, url: str) -> str:
+    p = (prefix or "").strip()
+    if not p:
+        return url
+    if url.lower().startswith(p.lower()):
+        return url
+    return p.rstrip("/") + "/" + url
+
+
+def update_candidates(asset_url: str, cfg: dict | None = None) -> list[str]:
+    """直连优先，其次用户自定义镜像，最后内置公共镜像。"""
+    cfg = cfg or load_config()
+    out: list[str] = []
+    for cand in [asset_url, _join_mirror(cfg.get("update_mirror") or "", asset_url)] + \
+                [_join_mirror(m, asset_url) for m in UPDATE_MIRRORS]:
+        if cand and cand not in out:
+            out.append(cand)
+    return out
+
+
+def _probe_source(url: str, want: int = 400000, timeout: int = 10) -> float:
+    """取前 400KB 测速，返回字节/秒；不可用返回 0。"""
+    t0 = time.time()
+    got = 0
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": UA, "Accept": "*/*", "Range": "bytes=0-%d" % (want - 1)})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            while got < want:
+                chunk = r.read(64 * 1024)
+                if not chunk:
+                    break
+                got += len(chunk)
+                if time.time() - t0 > timeout:
+                    break
+    except Exception as e:
+        log(f"更新源测速失败 {url[:60]} → {e}")
+        return 0.0
+    dt = max(time.time() - t0, 0.001)
+    return (got / dt) if got > 65535 else 0.0
+
+
+def _download_resumable(url: str, dest: Path, expected: int = 0,
+                        tries: int = 3, min_speed: int = 200000) -> tuple:
+    """断点续传下载；太慢会主动放弃换源。失败返回 (False, 已下载字节, 错误)。"""
+    last_err = ""
+    for attempt in range(1, tries + 1):
+        have = dest.stat().st_size if dest.exists() else 0
+        if expected and have >= expected - 4096:
+            return True, have, ""
+        headers = {"User-Agent": UA, "Accept": "*/*"}
+        if have:
+            headers["Range"] = "bytes=%d-" % have
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            started = time.time()
+            win_t, win_b = started, have
+            with urllib.request.urlopen(req, timeout=30) as r:
+                length = int(r.headers.get("Content-Length") or 0)
+                partial = (getattr(r, "status", 200) == 206)
+                if not partial:
+                    have = 0
+                    length = length or expected
+                total = length if length else expected
+                mode = "ab" if have else "wb"
+                last_log = 0.0
+                with open(dest, mode) as f:
+                    while True:
+                        chunk = r.read(256 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        have += len(chunk)
+                        _set_update_state(progress=have, total=total or have)
+                        now = time.time()
+                        if now - last_log > 3:
+                            last_log = now
+                            pct = ("%.0f%%" % (have * 100.0 / total)) if total else ""
+                            log("更新下载中 %s / %s %s" % (_human_bytes(have), _human_bytes(total), pct))
+                        if expected and have >= expected:
+                            break
+                        # 速度过低（被限速/黑洞）就放弃，交给下一个源续传
+                        if now - win_t > 12:
+                            speed = (have - win_b) / max(now - win_t, 0.001)
+                            if speed < min_speed and now - started > 20:
+                                raise IOError("下载过慢（%.0f KB/s），换源" % (speed / 1024.0))
+                            win_t, win_b = now, have
+                        if now - started > 900:
+                            raise IOError("下载超时（15 分钟）")
+            if expected and abs(have - expected) > 4096:
+                raise IOError("中断于 %s/%s" % (_human_bytes(have), _human_bytes(expected)))
+            if have < 1024:
+                raise IOError("返回内容为空")
+            return True, have, ""
+        except Exception as e:
+            last_err = str(e)
+            log("更新下载失败（第 %d/%d 次，%s）：%s" % (attempt, tries, url[:60], last_err))
+            time.sleep(min(2.0 * attempt, 6))
+    return False, (dest.stat().st_size if dest.exists() else 0), last_err
+
+
+def _ver_tuple(v: str) -> tuple:
+    out = []
+    for part in re.split(r"[.\-_+]", str(v or "0").lstrip("vV")):
+        digits = re.sub(r"\D", "", part)
+        out.append(int(digits) if digits else 0)
+    while len(out) < 3:
+        out.append(0)
+    return tuple(out)
+
+
+def _gh_json(url: str, timeout: float = 12) -> dict:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": UA,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _update_error_text(e: Exception) -> str:
+    s = str(e)
+    low = s.lower()
+    if "403" in s or "rate limit" in low:
+        return "GitHub 接口限流了（每小时 60 次），等一会儿再试，或直接去发布页下载"
+    if "404" in s:
+        return "仓库还没有发布版本"
+    if "timed out" in low or "timeout" in low:
+        return "连接 GitHub 超时，检查网络或代理后再试"
+    if "resolve" in low or "getaddrinfo" in low or "10054" in s or "10053" in s:
+        return "连不上 GitHub（解析失败或连接被重置），开代理后再试"
+    return "检查更新失败：%s" % s
+
+
+def check_app_update(force: bool = False) -> dict:
+    """查询 GitHub 最新 release，与本地 VERSION 对比。"""
+    now = time.time()
+    if not force and _UPDATE_CACHE["data"] and now - _UPDATE_CACHE["t"] < 120:
+        return _UPDATE_CACHE["data"]
+    res = {
+        "ok": False, "current": VERSION, "latest": "", "has_update": False,
+        "url": UPDATE_PAGE, "notes": "", "size": 0, "asset_url": "",
+        "published": "", "error": "", "repo": GITHUB_REPO,
+    }
+    try:
+        data = _gh_json(RELEASES_LATEST)
+        latest = str(data.get("tag_name") or "").lstrip("vV")
+        res["latest"] = latest
+        res["notes"] = (data.get("body") or "").strip()
+        res["published"] = data.get("published_at") or ""
+        res["url"] = data.get("html_url") or UPDATE_PAGE
+        for a in data.get("assets") or []:
+            if str(a.get("name") or "").lower() == UPDATE_ASSET.lower():
+                res["asset_url"] = a.get("browser_download_url") or ""
+                res["size"] = int(a.get("size") or 0)
+                break
+        res["ok"] = bool(latest)
+        res["has_update"] = res["ok"] and _ver_tuple(latest) > _ver_tuple(VERSION)
+    except Exception as e:
+        res["error"] = _update_error_text(e)
+    if res["ok"]:
+        _UPDATE_CACHE.update({"t": now, "data": res})
+    return res
+
+
+def install_app_update(asset_url: str = "", expect_size: int = 0, force: bool = False) -> dict:
+    """后台线程下载新版 exe，完成后由 PowerShell 脚本覆盖并重启。"""
+    if not getattr(sys, "frozen", False):
+        return {"ok": False, "error": "源码运行模式不支持自更新，请 git pull 后重跑"}
+    if update_state().get("state") in ("probing", "downloading", "installing"):
+        return {"ok": False, "error": "更新已经在进行中，请稍等"}
+    info = check_app_update(force=True)
+    if not force and not info.get("has_update"):
+        if not info.get("ok"):
+            return {"ok": False, "error": info.get("error") or "检查更新失败"}
+        return {"ok": False, "error": "已经是最新版本 v%s" % info.get("current")}
+    url = asset_url or info.get("asset_url") or ""
+    if not url:
+        return {"ok": False, "error": "这个版本没有附带自更新文件，请到发布页手动下载", "url": info.get("url")}
+    _set_update_state(state="probing", source="", progress=0, total=int(expect_size or info.get("size") or 0),
+                      message="正在测速选择下载源…", error="", version=info.get("latest") or "")
+    threading.Thread(target=_apply_update_job, args=(url, int(expect_size or info.get("size") or 0),
+                                                     info.get("latest") or ""), daemon=True).start()
+    return {"ok": True, "started": True, "version": info.get("latest") or "",
+            "message": "正在更新到 v%s" % (info.get("latest") or "")}
+
+
+def _wait_service(port: int, exclude_pid: int = 0, timeout: float = 25) -> bool:
+    """等新进程把 HTTP 服务拉起来（必须是另一个 pid）。"""
+    deadline = time.time() + timeout
+    url = f"http://127.0.0.1:{port}/api/status"
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:
+                if getattr(r, "status", 200) == 200:
+                    data = json.loads(r.read().decode("utf-8", "replace") or "{}")
+                    pid = int(data.get("pid") or 0)
+                    if not exclude_pid or pid != exclude_pid:
+                        return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    return False
+
+
+def _self_replace(target: Path, new: Path) -> bool:
+    """运行中替换自身 exe：旧文件改名腾位 → 拷新文件 → 拉起新进程。"""
+    old = target.with_name(target.stem + ".old.exe")
+    try:
+        old.unlink(missing_ok=True)
+    except Exception:
+        pass
+    try:
+        os.replace(target, old)
+    except Exception as e:
+        log(f"改名旧程序失败：{e}")
+        return False
+    try:
+        shutil.copy2(new, target)
+    except Exception as e:
+        log(f"写入新程序失败：{e}")
+        try:
+            os.replace(old, target)
+        except Exception:
+            pass
+        return False
+    args = [a for a in sys.argv[1:] if a]
+    env = {k: v for k, v in os.environ.items()
+           if k != "_MEIPASS2" and not k.startswith("_PYI") and k != "_MEIPASS"}
+    # 用批处理做延迟重启：先等 4 秒（本进程在此期间退出并释放端口），再拉起新程序。
+    # 批处理内容直接写文件，避免 cmd /c 命令行里引号嵌套导致 start 解析失败。
+    bat = new.parent / "relaunch.cmd"
+    lines = [
+        "@echo off",
+        "ping -n 5 127.0.0.1 >nul",
+        'cd /d "%s"' % target.parent,
+        'start "" "%s" %s' % (target, " ".join(args)),
+        'del "%%~f0"',
+    ]
+    try:
+        bat.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    except Exception as e:
+        log(f"写重启脚本失败：{e}")
+        return False
+    try:
+        subprocess.Popen(["cmd", "/c", str(bat)], cwd=str(bat.parent), env=env,
+                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) |
+                         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True)
+    except Exception as e:
+        log(f"拉起重启助手失败：{e}")
+        return False
+    log("已安排延迟重启（约 4 秒），本进程即将退出")
+    return True
+
+
+def cleanup_update_leftovers() -> None:
+    """启动时清理上次自更新留下的旧 exe 与临时目录（旧 exe 可能仍被占用，后台重试）。"""
+    def _clean():
+        for _ in range(30):
+            left = []
+            try:
+                left = list(APP_DIR.glob("*.old.exe"))
+            except Exception:
+                pass
+            if not left:
+                break
+            for p in left:
+                try:
+                    p.unlink()
+                    log(f"清理旧版本文件 {p.name}")
+                except Exception:
+                    pass
+            time.sleep(2)
+
+    try:
+        upd = APP_DIR / "update"
+        if upd.is_dir():
+            for p in upd.iterdir():
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+        if list(APP_DIR.glob("*.old.exe")):
+            threading.Thread(target=_clean, daemon=True).start()
+    except Exception:
+        pass
+
+
+def _apply_update_job(url: str, expect_size: int, version: str) -> None:
+    """测速选源 → 续传下载 → 校验 → 启脚本替换。"""
+    target = Path(sys.executable)
+    upd = APP_DIR / "update"
+    upd.mkdir(parents=True, exist_ok=True)
+    new = upd / "VideoGrabber-new.exe"
+    try:
+        new.unlink(missing_ok=True)
+    except Exception:
+        pass
+    try:
+        cands = update_candidates(url)
+        speeds = []
+        for cand in cands:
+            sp = _probe_source(cand)
+            log(f"更新源测速 {cand.split('/')[2]} → {sp / 1024.0:.0f} KB/s")
+            if sp > 0:
+                speeds.append((sp, cand))
+        if not speeds:
+            _set_update_state(state="error", message="",
+                              error="所有下载源都连不上（直连和镜像均失败），请开代理后重试")
+            return
+        speeds.sort(reverse=True)
+        _set_update_state(state="downloading", source=speeds[0][1].split("/")[2], message="正在下载更新…")
+        ok, size, err = False, 0, ""
+        for sp, cand in speeds:
+            host = cand.split("/")[2]
+            started = new.stat().st_size if new.exists() else 0
+            log(f"从 {host} 下载（{sp / 1024.0:.0f} KB/s，已有 {_human_bytes(started)}）")
+            _set_update_state(state="downloading", source=host,
+                              message="正在从 %s 下载…" % host)
+            ok, size, err = _download_resumable(cand, new, expect_size, tries=2)
+            if ok:
+                break
+        if not ok:
+            _set_update_state(state="error", message="", error="下载更新失败：%s" % err)
+            return
+        if expect_size and abs(size - expect_size) > 4096:
+            _set_update_state(state="error", message="",
+                              error="更新文件大小不符（%s / %s 字节）" % (size, expect_size))
+            return
+        with open(new, "rb") as f:
+            if f.read(2) != b"MZ":
+                _set_update_state(state="error", message="", error="下载到的不是有效的 exe")
+                return
+        if size < 15 * 1024 * 1024:
+            _set_update_state(state="error", message="", error="更新文件偏小，可能被截断")
+            return
+        _set_update_state(state="installing", message="正在替换文件并重启…", progress=size, total=size)
+        if not _self_replace(target, new):
+            _set_update_state(state="error", message="",
+                              error="替换程序文件失败（可能被杀软拦截），请手动下载新版本覆盖")
+            return
+        log("更新完成（%s），正在重启" % _human_bytes(size))
+        _set_update_state(state="done", version=version)
+        threading.Timer(1.2, lambda: os._exit(0)).start()
+    except Exception as e:
+        log(f"更新任务异常：{e}")
+        _set_update_state(state="error", message="", error="更新失败：%s" % e)
 
 
 # --------------------------------------------------------------------------- 打开/定位

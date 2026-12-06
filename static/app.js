@@ -141,6 +141,7 @@
     set('maxRetries', c.max_retries ?? 4);
     set('domainLimit', (c.domain_limits && c.domain_limits.bilibili) ?? 3);
     set('proxy', c.proxy || '');
+    set('updateMirror', c.update_mirror || '');
     set('cookiesBrowser', c.cookies_browser || '');
     set('cookiesFile', c.cookies_file || '');
     const chk = (id, v) => { const el = $('#' + id); if (el) el.checked = !!v; };
@@ -173,6 +174,7 @@
       max_retries: Number(v('maxRetries')),
       domain_limits: { bilibili: Number(v('domainLimit')) || 3 },
       proxy: v('proxy').trim(),
+      update_mirror: v('updateMirror').trim(),
       cookies_browser: v('cookiesBrowser'),
       cookies_file: v('cookiesFile').trim(),
       prefer_h264: c('preferH264'),
@@ -804,9 +806,23 @@
 
   async function checkUpdate() {
     try {
+      const up = await api('/api/update/app');
+      if (up && up.has_update) {
+        toast('发现新版本 v' + up.latest + '（当前 v' + up.current + '）', 'ok', {
+          label: '立即更新',
+          run: () => applyAppUpdate(up),
+        });
+      } else if (up && up.ok) {
+        toast('程序已是最新 v' + up.current);
+      } else if (up) {
+        toast(up.error || '检查更新失败', 'err');
+      }
+    } catch (e) {
+      toast('检查更新失败：' + (e.message || e), 'err');
+    }
+    try {
       const d = await api('/api/update/ytdlp');
-      if (!d.ok) { toast(d.error || '检查失败', 'err'); return; }
-      if (d.update) {
+      if (d && d.ok && d.update) {
         toast('发现新版 yt-dlp ' + d.latest + '，点此安装', 'ok', {
           label: '安装',
           run: async () => {
@@ -814,10 +830,41 @@
             toast(r.ok ? '已更新到 ' + r.version + '，重启程序生效' : ('更新失败：' + (r.error || '')), r.ok ? 'ok' : 'err');
           },
         });
-      } else toast('yt-dlp 已是最新 ' + d.current);
+      }
       const st = await api('/api/status');
       $('#ytdlpVer') && ($('#ytdlpVer').textContent = st.yt_dlp);
-    } catch (e) { toast('检查失败：' + (e.message || e), 'err'); }
+    } catch (e) { /* 检查 yt-dlp 失败不打断主流程 */ }
+  }
+
+  async function applyAppUpdate(up) {
+    toast('开始下载 v' + up.latest + (up.size ? '（' + fmtBytes(up.size) + '）' : '') + '…');
+    try {
+      const r = await api('/api/update/app', { method: 'POST', body: { url: up.asset_url, size: up.size } });
+      if (!r.ok) { toast('更新失败：' + (r.error || ''), 'err'); return; }
+    } catch (e) {
+      toast('更新失败：' + (e.message || e), 'err');
+      return;
+    }
+    let lastPct = -1;
+    const tag = setInterval(async () => {
+      let s = null;
+      try { s = await api('/api/update/app/status'); } catch (e) { return; /* 重启中 */ }
+      if (!s) return;
+      if (s.state === 'error') { clearInterval(tag); toast(s.error || '更新失败', 'err'); return; }
+      if (s.state === 'installing' || s.state === 'done') {
+        clearInterval(tag);
+        toast('下载完成，正在替换并重启…', 'ok');
+        setTimeout(() => location.reload(), 4000);
+        return;
+      }
+      if (s.state === 'downloading' && s.total) {
+        const pct = Math.floor(s.progress * 100 / s.total);
+        if (pct >= lastPct + 10) {
+          lastPct = pct;
+          toast('下载更新 ' + pct + '%' + (s.source ? '（' + s.source + '）' : ''));
+        }
+      }
+    }, 1500);
   }
 
   async function installAria2() {
@@ -896,7 +943,7 @@
     { title: '切换主题', run: () => cycleTheme() },
     { title: '环境自检', run: () => selfCheck() },
     { title: '查看运行日志', run: () => showLogs() },
-    { title: '检查 yt-dlp 更新', run: () => checkUpdate() },
+    { title: '检查更新（程序 / yt-dlp）', run: () => checkUpdate() },
     { title: '打开下载目录', run: () => api('/api/open-folder', { method: 'POST', body: {} }) },
     { title: '刷新爬虫控制台', run: () => loadCrawler() },
     { title: '导出下载历史 CSV', run: () => { location.href = '/api/history/export?format=csv'; } },

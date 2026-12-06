@@ -27,6 +27,7 @@ import core
 import engine as engine_mod
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
+APP_STARTED_AT = int(time.time())
 app.config["JSON_AS_ASCII"] = False
 app.json.ensure_ascii = False
 
@@ -91,6 +92,7 @@ def api_status():
     eng = get_engine()
     return jsonify({
         "ok": True, "name": core.APP_NAME, "version": core.VERSION,
+        "pid": os.getpid(), "started": APP_STARTED_AT,
         "yt_dlp": core.ytdlp_version(), "ffmpeg": bool(core.ffmpeg_path()),
         "download_dir": cfg["download_dir"], "config": core.public_config(cfg),
         "stats": (eng.queue_stats() if eng else {"active": 0, "queued": 0, "completed": 0, "paused": False}),
@@ -409,6 +411,32 @@ def api_update_check():
     return jsonify(core.check_ytdlp_update())
 
 
+@app.get("/api/update/app")
+def api_app_update_check():
+    force = request.args.get("force") in ("1", "true", "yes")
+    return jsonify(core.check_app_update(force=force))
+
+
+@app.get("/api/update/app/status")
+def api_app_update_status():
+    return jsonify(core.update_state())
+
+
+@app.post("/api/update/app")
+def api_app_update_install():
+    data = request.get_json(silent=True) or {}
+    try:
+        res = core.install_app_update(
+            asset_url=str(data.get("url") or ""),
+            expect_size=int(data.get("size") or 0),
+            force=bool(data.get("force")),
+        )
+    except Exception as e:
+        res = {"ok": False, "error": str(e)}
+    return jsonify(res)
+
+
+
 @app.post("/api/tools/ytdlp-update")
 def api_update_install():
     try:
@@ -538,6 +566,7 @@ def main(argv=None) -> int:
         return 0
 
     core.activate_runtime_site()
+    core.cleanup_update_leftovers()
     get_engine()
     url = f"http://{args.host}:{port}"
     core.log(f"{core.APP_NAME} {core.VERSION} 启动于 {url}（数据目录 {core.DATA_DIR}）")

@@ -180,6 +180,9 @@
         </div>
         <label class="field"><span>代理（可选）</span>
           <input id="proxy" type="text" spellcheck="false" placeholder="http://127.0.0.1:7890"></label>
+        <label class="field"><span>更新镜像（可选）</span>
+          <input id="updateMirror" type="text" spellcheck="false" placeholder="https://gh-proxy.com/">
+          <small class="hint">程序更新走 GitHub，国内直连常失败；留空自动依次尝试 gh-proxy / ghfast / ghproxy 镜像。</small></label>
         <div class="field"><span>aria2 极速</span>
           <label class="checkline"><input id="turbo" type="checkbox"><span>启用 aria2 多线程加速（实验）</span></label>
           <button class="btn ghost small block" id="aria2Btn" type="button"><span data-icon="zap"></span> 安装 aria2</button>

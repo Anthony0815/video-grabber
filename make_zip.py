@@ -10,7 +10,7 @@ import core
 ROOT = Path(__file__).resolve().parent
 DIST = ROOT / "dist"
 VERSION = core.VERSION
-PKG_NAME = f"视频下载器-v{VERSION.split('.')[0]}.{VERSION.split('.')[1]}-Windows"
+PKG_NAME = f"视频下载器-v{VERSION}-Windows"
 RELEASE = ROOT / "release"
 ZIP_OUT = ROOT / f"{PKG_NAME}.zip"
 

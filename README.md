@@ -88,6 +88,26 @@ v5 参考了 Scrapy / Crawlee / Colly 的组织方式，把这些拆成可替换
 
 ---
 
+## 检查更新 / 自动升级
+
+程序是**直连本仓库**的 Releases 接口检查版本的，不需要账号。
+
+- 点「工具箱 → 检查更新」：请求 `https://api.github.com/repos/Anthony0815/video-grabber/releases/latest`，与内置版本号比对。
+- 有新版：弹出「发现新版本 vX.Y.Z（当前 vA.B.C）」→ 点「立即更新」→ 后台按**多源竞速**下载 `VideoGrabber.exe`：
+  1. 先对每个源发 `Range: bytes=0-400000` 测速（直连 + 镜像并行）；
+  2. 挑最快的源，**支持断点续传**（12 秒内低于 200 KB/s 自动换源，最多 900 秒）；
+  3. 校验文件大小 ±4 KB、`MZ` 头、≥15 MB；
+  4. 旧 exe 改名 `VideoGrabber.old.exe` 腾位 → 拷新 exe → 写批处理延迟 4 秒重启（给旧进程释放端口的时间）→ 本进程退出 → 新进程接管，下次启动自动删掉 `.old.exe`。
+- **国内网络专用**：默认自带三个 GitHub 加速镜像（`gh-proxy.com`、`ghfast.top`、`ghproxy.net`），直连不动就自动落到最快的镜像；也可以在「下载设置 → 更新镜像」里填自己的反代（如 `https://gh-proxy.com/`）。
+- 下载/替换全程可在界面上看到状态：`测速中 → 下载中 62%（来自 ghfast.top）→ 正在替换并重启…`，对应接口 `GET /api/update/app/status`。
+- **只替换程序本体**：`config.json`、`cookies.txt`、`data.db`（任务/历史）、下载目录全部保留，不用重新登录。
+- 源码运行（`python app.py`）时不会自更新，提示 `git pull` 即可。
+- 网络不通 / 接口限流会给出人话提示（「连不上 GitHub」「接口限流了」），不会卡在那儿转圈。
+
+> 自更新依赖 release 里挂一个名为 `VideoGrabber.exe` 的附件。发新版时记得 `build_exe.py` 后把它一起传上去，否则只会提示「请到发布页手动下载」。
+
+---
+
 ## 快速开始
 
 ### 方式一：下载发布包（推荐，免安装）
