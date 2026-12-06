@@ -93,7 +93,7 @@ v5 参考了 Scrapy / Crawlee / Colly 的组织方式，把这些拆成可替换
 ### 方式一：下载发布包（推荐，免安装）
 
 1. 打开 [Releases](https://github.com/Anthony0815/video-grabber/releases/latest)
-2. 下载 `视频下载器-v5.0-Windows.zip`
+2. 下载 `VideoGrabber-v5.0-Windows.zip`（115 MB）
 3. 解压到任意目录，双击：
    - `VideoGrabber-Portable.exe`（单文件，启动 3~8 秒）
    - 或 `VideoGrabber\VideoGrabber.exe`（目录版，启动更快）
