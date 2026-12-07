@@ -183,10 +183,26 @@
         <label class="field"><span>更新镜像（可选）</span>
           <input id="updateMirror" type="text" spellcheck="false" placeholder="https://gh-proxy.com/">
           <small class="hint">程序更新走 GitHub，国内直连常失败；留空自动依次尝试 gh-proxy / ghfast / ghproxy 镜像。</small></label>
-        <div class="field"><span>aria2 极速</span>
-          <label class="checkline"><input id="turbo" type="checkbox"><span>启用 aria2 多线程加速（实验）</span></label>
-          <button class="btn ghost small block" id="aria2Btn" type="button"><span data-icon="zap"></span> 安装 aria2</button>
-          <small class="hint" id="aria2Hint">未检测到 aria2</small></div>
+        <div class="field aria2-box">
+          <span>aria2 加速</span>
+          <label class="checkline"><input id="aria2Enabled" type="checkbox"><span>启用 aria2 多连接下载（推荐）</span></label>
+          <label class="field sub"><span>每服务器连接 <em id="aria2ConnVal">9</em></span>
+            <input id="aria2Conn" type="range" min="1" max="16" step="1" value="9"></label>
+          <label class="field sub"><span>分片数 <em id="aria2SplitVal">9</em></span>
+            <input id="aria2Split" type="range" min="1" max="16" step="1" value="9"></label>
+          <label class="field sub"><span>单文件限速 <em id="aria2SpeedVal">不限</em></span>
+            <input id="aria2Speed" type="range" min="0" max="100" step="5" value="0"></label>
+          <label class="field sub"><span>最小分片</span>
+            <select id="aria2MinSplit"><option value="1M">1 MB</option><option value="4M">4 MB</option>
+            <option value="8M">8 MB</option><option value="16M">16 MB</option></select></label>
+          <label class="field sub"><span>追加参数（可选）</span>
+            <input id="aria2Extra" type="text" spellcheck="false" placeholder="--max-connection-per-server=16 --async-dns=false"></label>
+          <div class="aria2-row">
+            <button class="btn ghost small" id="aria2Btn" type="button"><span data-icon="zap"></span> 安装 / 更新 aria2</button>
+            <button class="btn ghost small" id="aria2ConfBtn" type="button"><span data-icon="settings"></span> 配置文件</button>
+          </div>
+          <small class="hint" id="aria2Hint">未检测到 aria2</small>
+        </div>
         <button class="btn primary block" id="saveConfigBtn" type="button"><span data-icon="check"></span> 保存设置</button>
       </section>
 
