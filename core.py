@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.5"
+VERSION = "5.0.6"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -569,7 +569,10 @@ def write_aria2_conf(cfg: dict | None = None) -> Path:
 def aria2_args(cfg: dict | None = None) -> list:
     """传给 yt-dlp external_downloader 的 aria2c 参数。"""
     cfg = cfg or load_config()
-    args = ["--conf-path", str(write_aria2_conf(cfg)), "--disable-ipv6=true"]
+    # yt-dlp 给外部下载器加的参数里带 --no-conf，conf 里的项可能不生效，关键项在命令行再显式给一次。
+    # 预分配会把 .part 一开始就撑到全尺寸，界面进度会直接跳到 90%+，所以关闭预分配。
+    args = ["--conf-path", str(write_aria2_conf(cfg)), "--disable-ipv6=true",
+            "--file-allocation=none"]
     args += ["-x", str(int(cfg.get("aria2_conn") or 9)),
              "-s", str(int(cfg.get("aria2_split") or 9)),
              "-k", str(cfg.get("aria2_min_split") or "1M")]
