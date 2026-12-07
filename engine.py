@@ -59,6 +59,9 @@ class Engine:
         if self._workers:
             return
         self._started_at = time.time()
+        stale = self.store.requeue_running()
+        if stale:
+            core.log(f"启动重置 {stale} 个中断任务")
         recovered = self.frontier.recover(lease=180.0)
         if recovered:
             core.log(f"回收 {recovered} 个超时任务")
@@ -95,7 +98,7 @@ class Engine:
     # ------------------------------------------------------------------ 队列
     def add(self, url: str, quality: str = "best", *, quality_label: str = "",
             title: str = "", thumbnail: str = "", extractor: str = "",
-            duration: float = 0, priority: int | None = None) -> dict:
+            duration: float = 0, priority: int | None = None, expected: int = 0) -> dict:
         task, created = self.frontier.add(
             url, quality, quality_label=quality_label or None, title=title or None,
             thumbnail=thumbnail or None, extractor=extractor or None,
@@ -104,6 +107,14 @@ class Engine:
             self.stats.inc("tasks_enqueued")
             site = classify_site(url)
             self.stats.event("enqueue", site, f"{quality} · {(title or url)[:80]}")
+            if expected > 0 and task:
+                # 预填大小：aria2 外部下载不会回传 total，用它算进度
+                try:
+                    self.store.update_task(task["id"], filesize=int(expected), total=int(expected))
+                    task["filesize"] = int(expected)
+                    task["total"] = int(expected)
+                except Exception:
+                    pass
         else:
             self.stats.record_dedup()
             self.stats.event("dedupe", classify_site(url), f"已在队列中：{(title or url)[:80]}")
@@ -361,6 +372,10 @@ class Engine:
                 self.stats.event("error", site, msg[:120])
         finally:
             self.throttle.release(site)
+            try:
+                self._cleanup_leftovers(quality)
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ 单任务
     def _download(self, task: dict, quality: str) -> tuple[str, dict]:
@@ -385,27 +400,115 @@ class Engine:
         if site == "bilibili":
             core.ensure_bilibili_patch()
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            if site == "douyin":
-                import douyin
-                info = douyin.resolve(url, cfg)
-                self.store.update_task(task["id"], phase="抓取中",
-                                       thumbnail=task.get("thumbnail") or info.get("thumbnail"),
-                                       title=task.get("title") or info.get("title"))
-                result = ydl.process_ie_result(info, download=True)
-            else:
-                result = ydl.extract_info(url, download=True)
-            if not result:
-                raise ValueError("没有拿到视频信息")
-            if result.get("_type") == "playlist":
-                entries = [e for e in (result.get("entries") or []) if e]
-                if not entries:
-                    raise ValueError("合集里没有可下载的条目")
-                result = entries[0] if len(entries) == 1 else result
-            path = _final_path(ydl, result, cfg["download_dir"])
+
+        # aria2 外部下载器不回传进度，自己盯着 .part 文件算
+        stop_evt = None
+        watcher = None
+        if opts.get("external_downloader"):
+            stop_evt = threading.Event()
+            watcher = threading.Thread(
+                target=self._watch_parts,
+                args=(task["id"], cfg["download_dir"], qtag, stop_evt, int(task.get("filesize") or 0)),
+                daemon=True)
+            watcher.start()
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                if site == "douyin":
+                    import douyin
+                    info = douyin.resolve(url, cfg)
+                    self.store.update_task(task["id"], phase="抓取中",
+                                           thumbnail=task.get("thumbnail") or info.get("thumbnail"),
+                                           title=task.get("title") or info.get("title"))
+                    result = ydl.process_ie_result(info, download=True)
+                else:
+                    result = ydl.extract_info(url, download=True)
+                if not result:
+                    raise ValueError("没有拿到视频信息")
+                if result.get("_type") == "playlist":
+                    entries = [e for e in (result.get("entries") or []) if e]
+                    if not entries:
+                        raise ValueError("合集里没有可下载的条目")
+                    result = entries[0] if len(entries) == 1 else result
+                path = _final_path(ydl, result, cfg["download_dir"])
+        finally:
+            if stop_evt is not None:
+                stop_evt.set()
+            if watcher is not None:
+                watcher.join(timeout=1.5)
         if not path or not os.path.exists(path):
             raise FileNotFoundError("下载完成但未找到输出文件")
         return path, result
+
+    def _watch_parts(self, task_id: str, download_dir: str, qtag: str,
+                     stop: threading.Event, expected: int = 0) -> None:
+        """aria2 不回传进度：盯着本任务的 .part 文件，自己算已下载/速度/剩余。"""
+        tag = f"[{qtag}]"
+        sizes: dict[str, int] = {}
+        last_total = 0
+        last_t = time.time()
+        speed = 0.0
+        idle = 0.0
+        try:
+            self.store.update_task(task_id, phase=None)   # 外部下载器阶段不报 yt-dlp 进度，清掉「准备中」
+        except Exception:
+            pass
+        while not stop.wait(0.7):
+            try:
+                for name in os.listdir(download_dir):
+                    if tag not in name or not name.endswith(".part"):
+                        continue
+                    p = os.path.join(download_dir, name)
+                    try:
+                        sz = os.path.getsize(p)
+                    except OSError:
+                        continue
+                    if sz > sizes.get(name, 0):
+                        sizes[name] = sz
+                got = sum(sizes.values())
+                if got < last_total:
+                    # 分片下载完成会被改名为正式文件、合并时 .part 消失，进度不回退
+                    got = last_total
+                now = time.time()
+                dt = max(0.2, now - last_t)
+                if got > last_total:
+                    inst = (got - last_total) / dt
+                    speed = inst if speed <= 0 else speed * 0.6 + inst * 0.4
+                    idle = 0.0
+                else:
+                    idle += dt
+                    if idle > 4.0:
+                        speed = 0.0        # 卡住时别继续显示旧速度
+                last_total, last_t = got, now
+                if not got:
+                    continue
+                total = max(int(expected or 0), got)
+                with self._lock:
+                    live = self._live.setdefault(task_id, {})
+                    total = max(total, int(live.get("total") or 0))
+                    live.update({
+                        "downloaded": int(got),
+                        "total": int(total),
+                        "speed": round(speed, 1),
+                        "progress": round(min(99.0, got * 100.0 / total), 1),
+                        "eta": int(max(0, total - got) / speed) if speed > 65536 else 0,
+                        "phase": None,
+                    })
+            except Exception:
+                continue
+    def _cleanup_leftovers(self, quality: str) -> None:
+        """任务结束后清掉同档位的 .part / .aria2 残留。"""
+        tag = f"[{str(quality or 'best')}]"
+        d = self.cfg.get("download_dir") or ""
+        try:
+            for name in os.listdir(d):
+                if tag in name and (name.endswith(".part") or name.endswith(".aria2")):
+                    try:
+                        os.remove(os.path.join(d, name))
+                    except OSError:
+                        pass
+        except Exception:
+            pass
 
     def _hook(self, task_id: str, site: str):
         def hook(d: dict) -> None:
