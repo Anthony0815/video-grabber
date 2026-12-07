@@ -312,6 +312,14 @@ class Store:
                 " AND (heartbeat IS NULL OR heartbeat < ?)", (cutoff,))
         return cur.rowcount or 0
 
+    def requeue_running(self) -> int:
+        """启动时把所有「下载中/处理中」的行重置为排队（单实例场景下必为残留）。"""
+        with self._write_lock:
+            cur = self.conn.execute(
+                "UPDATE tasks SET status='queued', worker=NULL, heartbeat=NULL, speed=0, eta=0,"
+                " progress=0, downloaded=0, phase=NULL WHERE status IN"
+                " ('downloading','processing','canceling')")
+        return cur.rowcount or 0
     def task_counts(self) -> dict[str, int]:
         out: dict[str, int] = {}
         for row in self.conn.execute("SELECT status, COUNT(*) n FROM tasks GROUP BY status"):
