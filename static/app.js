@@ -376,6 +376,13 @@
     return hit ? hit.label : '';
   }
 
+  function sizeOfQuality(idx, quality) {
+    const qs = (state.parsed[idx]?.data?.qualities) || [];
+    const hit = qs.find((q) => String(q.value) === String(quality));
+    const n = Number(hit && hit.size);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
   async function downloadOne(idx, quality) {
     const it = state.parsed[idx];
     if (!it) return;
@@ -388,6 +395,7 @@
           quality_label: qualityLabel(idx, quality),
           title: d.title || '', thumbnail: d.thumbnail || '',
           extractor: d.extractor || '', duration: d.duration || 0,
+          filesize: sizeOfQuality(idx, quality || 'best'),
         },
       });
       toast('已加入队列：' + (d.title || '').slice(0, 24), 'ok');
@@ -497,6 +505,7 @@
       if (t.filename) bits.push(`<span class="short" title="${esc(t.filename)}">${esc(t.filename.slice(0, 26))}</span>`);
       if (t.error) bits.push(`<span class="err" title="${esc(t.error)}">${esc(String(t.error).slice(0, 40))}</span>`);
       rec.meta.innerHTML = bits.join('');
+      rec.card.classList.toggle('no-thumb', !t.thumbnail);
       rec.thumb.style.display = t.thumbnail ? '' : 'none';
       renderTaskActions(rec, t);
     }
