@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 # 视频下载器 · Crawler Engine v5
 
@@ -247,10 +247,40 @@ video-grabber/
 | `domain_delay` | douyin 0.6 / bilibili 0.15 | 单站请求间隔 |
 | `autothrottle` | true | 自适应限速（按失败率自动降速） |
 | `priority_boost` | 50 | 「插队」时提升的优先级 |
-| `turbo` | false | aria2c 多线程加速 |
+| `turbo` | false | 旧版 aria2 总开关（等同 `aria2_enabled`） |
+| `aria2_enabled` | false | 启用 aria2 多连接下载 |
+| `aria2_conn` | 9 | 每服务器最多连接数（1–16，对应 `-x`） |
+| `aria2_split` | 9 | 单文件分片数（1–16，对应 `-s`） |
+| `aria2_min_split` | 1M | 最小分片 `1M/4M/8M/16M`（对应 `-k`） |
+| `aria2_speed` | 0 | aria2 单文件限速 MB/s，0 不限 |
+| `aria2_extra` | 空 | 追加 aria2 参数，空格分隔 |
 | `proxy` | 空 | 形如 `http://127.0.0.1:7890` |
 | `cookies_browser` | 空 | `edge` / `chrome` / `firefox` |
 | `theme` | dark | dark / light / auto |
+
+---
+
+## aria2 加速
+
+右侧「下载设置 → aria2 加速」里配置，点「安装 / 更新 aria2」会自动把 `aria2c.exe` 下到数据目录（约 6 MB，不污染程序目录）：
+
+| 控件 | config 键 | 对应参数 | 建议 |
+|---|---|---|---|
+| 启用 aria2 | `aria2_enabled` | `--conf-path` | B站/YouTube 这类大文件开启 |
+| 每服务器连接 | `aria2_conn` | `-x` | 8–16；太高容易被断流 |
+| 分片数 | `aria2_split` | `-s` | 与连接数一致即可 |
+| 最小分片 | `aria2_min_split` | `-k` | 小文件用 1M，大文件 4M 起步 |
+| 单文件限速 | `aria2_speed` | `max-overall-download-limit` | 0 不限；宿舍/校园网可设 5 |
+| 追加参数 | `aria2_extra` | 直接拼到命令行 | 如 `--async-dns=false` |
+
+生成的配置文件：`%LOCALAPPDATA%\VideoGrabber\aria2.conf`（点「配置文件」直达），改完保存，下次任务生效；界面里改连接数/分片会自动重写该文件。
+
+两个容易踩的坑，程序里已经默认处理：
+
+- **IPv6 不可达**：aria2 默认优先 AAAA，国内很多网络会直接 `ERR: unreachable network`，所以 conf 里固定 `disable-ipv6=true`，命令行也补了 `--disable-ipv6=true`。
+- **GitHub API 限流**：安装时先查 releases/latest，403 就回退到固定地址 `aria2-1.37.0-win-64bit-build1.zip`，再走 `gh-proxy / ghfast / ghproxy` 镜像。
+
+只想临时用一次：开启后把参数改成 `-x16 -s16 -k4M`；下载完在「工具箱 → 清理残留」把 `bin\aria2c.exe` 留着不影响。
 
 ---
 
