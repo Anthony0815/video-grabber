@@ -149,7 +149,9 @@
     chk('subtitles', c.subtitles);
     chk('autoOpen', c.auto_open);
     chk('notify', c.notify !== false);
-    chk('turbo', c.turbo);
+    chk('aria2Enabled', !!c.aria2_enabled);
+    set('aria2MinSplit', c.aria2_min_split || '1M');
+    set('aria2Extra', c.aria2_extra || '');
     chk('autoParse', c.auto_parse !== false);
     chk('clipboardWatch', c.clipboard_watch);
     chk('crawlerThrottle', c.autothrottle !== false);
@@ -159,6 +161,12 @@
     txt('speedLimitVal', !c.speed_limit ? '不限' : c.speed_limit + ' MB/s');
     txt('maxRetriesVal', c.max_retries ?? 4);
     txt('domainLimitVal', (c.domain_limits && c.domain_limits.bilibili) ?? 3);
+    set('aria2Conn', c.aria2_conn ?? 9);
+    set('aria2Split', c.aria2_split ?? 9);
+    set('aria2Speed', c.aria2_speed ?? 0);
+    txt('aria2ConnVal', c.aria2_conn ?? 9);
+    txt('aria2SplitVal', c.aria2_split ?? 9);
+    txt('aria2SpeedVal', c.aria2_speed ? c.aria2_speed + ' MB/s' : '不限');
     if (c.theme && c.theme !== (localStorage.getItem('vg-theme') || 'dark')) applyTheme(c.theme);
     state.watching = !!c.clipboard_watch;
   }
@@ -181,7 +189,13 @@
       subtitles: c('subtitles'),
       auto_open: c('autoOpen'),
       notify: c('notify'),
-      turbo: c('turbo'),
+      turbo: c('aria2Enabled'),
+      aria2_enabled: c('aria2Enabled'),
+      aria2_conn: Number(v('aria2Conn')) || 9,
+      aria2_split: Number(v('aria2Split')) || 9,
+      aria2_speed: Number(v('aria2Speed')) || 0,
+      aria2_min_split: v('aria2MinSplit') || '1M',
+      aria2_extra: v('aria2Extra').trim(),
       auto_parse: c('autoParse'),
       clipboard_watch: c('clipboardWatch'),
       autothrottle: c('crawlerThrottle'),
@@ -895,17 +909,58 @@
     }, 1500);
   }
 
+  async function refreshAria2() {
+    try {
+      const d = await api('/api/tools/aria2');
+      state.aria2 = d;
+      const hint = $('#aria2Hint');
+      if (hint) {
+        if (d.installed) {
+          const parts = String(d.path || '').split(/[\\/]/).filter(Boolean);
+          const shortPath = parts.length > 2 ? '…\\' + parts.slice(-2).join('\\') : String(d.path || '');
+          hint.innerHTML = '<span class="aria2-badge">✓ aria2 ' + (d.version || '?') +
+            '</span> <span style="opacity:.65">' + (d.enabled ? '已启用' : '未启用') +
+            ' · ' + shortPath + '</span>';
+          hint.title = d.path || '';
+        } else {
+          hint.innerHTML = '<span class="aria2-badge off">未检测到 aria2 —— 点左侧按钮自动下载（约 6 MB）</span>';
+        }
+      }
+      const en = $('#aria2Enabled');
+      if (en && typeof d.enabled === 'boolean' && !state.config) en.checked = d.enabled;
+    } catch (e) { /* 忽略 */ }
+  }
+
   async function installAria2() {
     const btn = $('#aria2Btn');
+    const old = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = '下载中…';
     try {
-      const d = await api('/api/tools/aria2', { method: 'POST' });
-      toast(d.ok ? 'aria2 已安装，重启后可用' : ('安装失败：' + (d.error || '')), d.ok ? 'ok' : 'err');
-      $('#aria2Hint') && ($('#aria2Hint').textContent = d.ok ? '已安装：' + d.path : '未检测到 aria2');
-    } catch (e) { toast('安装失败', 'err'); }
+      const d = await api('/api/tools/aria2', { method: 'POST', body: { action: 'install' } });
+      if (d.ok) {
+        toast('aria2 已就绪：' + (d.version || ''), 'ok');
+        $('#aria2Enabled') && ($('#aria2Enabled').checked = true);
+        await saveConfig(true).catch(() => {});
+      } else {
+        toast('安装失败：' + (d.error || ''), 'err');
+      }
+      await refreshAria2();
+    } catch (e) { toast('安装失败：' + e.message, 'err'); }
     btn.disabled = false;
-    btn.innerHTML = I('zap', 15) + ' 安装 aria2';
+    btn.innerHTML = old;
+  }
+
+  async function openAria2Conf() {
+    try {
+      const d = await api('/api/tools/aria2', { method: 'POST', body: { action: 'conf' } });
+      showDrawer('aria2 配置', [
+        '配置文件  ' + d.path,
+        '',
+        '改完保存即可，下次下载生效；界面上改动连接数/分片会重新生成这个文件。',
+        '常用参数：max-connection-per-server、split、min-split-size、max-overall-download-limit。',
+      ].join('\n'));
+    } catch (e) { toast('打开失败：' + e.message, 'err'); }
   }
 
   // ---------------------------------------------------------------- 登录
@@ -1056,6 +1111,8 @@
     $('#saveCookieBtn').onclick = () => saveConfig(false).catch(() => {});
     $('#openDirBtn').onclick = () => api('/api/open-folder', { method: 'POST', body: {} });
     $('#aria2Btn').onclick = installAria2;
+    $('#aria2ConfBtn') && ($('#aria2ConfBtn').onclick = openAria2Conf);
+    refreshAria2();
     $('#selfCheckBtn').onclick = selfCheck;
     $('#logsBtn').onclick = showLogs;
     $('#updateBtn').onclick = checkUpdate;
@@ -1104,7 +1161,7 @@
       if (!el) return;
       el.oninput = () => {
         const v = Number(el.value);
-        const map = { concurrent: 'concurrentVal', fragments: 'fragmentsVal', maxRetries: 'maxRetriesVal', domainLimit: 'domainLimitVal' };
+        const map = { concurrent: 'concurrentVal', fragments: 'fragmentsVal', maxRetries: 'maxRetriesVal', domainLimit: 'domainLimitVal', aria2Conn: 'aria2ConnVal', aria2Split: 'aria2SplitVal' };
         if (map[id]) $('#' + map[id]).textContent = v;
         if (id === 'speedLimit') $('#speedLimitVal').textContent = v ? v + ' MB/s' : '不限';
       };
