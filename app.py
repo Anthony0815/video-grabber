@@ -112,16 +112,17 @@ def api_config_post():
     cfg = core.load_config()
     for k in ("download_dir", "proxy", "cookies_browser", "cookies_file", "theme",
               "aria2_path", "max_retries", "request_timeout", "priority_boost",
-              "parse_cache_ttl"):
+              "parse_cache_ttl", "aria2_min_split", "aria2_extra"):
         if k in data and isinstance(data[k], str):
             cfg[k] = data[k].strip()
-    for k in ("concurrent", "fragments", "speed_limit"):
+    for k in ("concurrent", "fragments", "speed_limit", "aria2_conn", "aria2_split",
+              "aria2_speed"):
         if k in data:
             try:
                 cfg[k] = int(data[k])
             except (TypeError, ValueError):
                 pass
-    for k in ("prefer_h264", "subtitles", "auto_open", "notify", "turbo",
+    for k in ("prefer_h264", "subtitles", "auto_open", "notify", "turbo", "aria2_enabled",
               "auto_parse", "clipboard_watch", "autothrottle"):
         if k in data:
             cfg[k] = bool(data[k])
@@ -446,10 +447,31 @@ def api_update_install():
         return jsonify({"ok": False, "error": str(e)})
 
 
+@app.get("/api/tools/aria2")
+def api_aria2_status():
+    try:
+        return jsonify({"ok": True, **core.aria2_status()})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)})
+
+
 @app.post("/api/tools/aria2")
 def api_aria2():
+    data = request.get_json(silent=True) or {}
+    action = str(data.get("action") or "install").lower()
     try:
-        return jsonify(core.install_aria2())
+        if action == "detect":
+            cfg = core.load_config()
+            core.write_aria2_conf(cfg)
+            return jsonify({"ok": True, **core.aria2_status()})
+        if action == "conf":
+            p = core.write_aria2_conf(core.load_config())
+            core.open_path(str(p.parent))
+            return jsonify({"ok": True, "path": str(p)})
+        res = core.install_aria2(str(data.get("mirror") or ""))
+        if res.get("ok"):
+            core.write_aria2_conf(core.load_config())
+        return jsonify(res)
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)})
 
