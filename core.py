@@ -12,6 +12,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,8 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.4"
+VERSION = "5.0.5"
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
 
@@ -341,6 +343,13 @@ DEFAULT_CONFIG = {
     "clipboard_watch": False,
     "theme": "dark",
     "aria2_path": "",
+    # ---- aria2 多连接下载 ----
+    "aria2_enabled": False,
+    "aria2_conn": 9,          # -x 每个服务器最多连接数
+    "aria2_split": 9,         # -s 单文件分片数
+    "aria2_min_split": "1M",  # -k 最小分片
+    "aria2_speed": 0,         # MB/s，0 = 不限
+    "aria2_extra": "",        # 追加参数，空格分隔
     # ---- v5.0 爬虫参数 ----
     "autothrottle": True,
     "max_retries": 4,
@@ -380,8 +389,21 @@ def load_config() -> dict:
     except Exception:
         cfg["speed_limit"] = 0
     for k in ("prefer_h264", "subtitles", "auto_open", "notify", "turbo", "auto_parse",
-              "clipboard_watch", "autothrottle"):
+              "clipboard_watch", "autothrottle", "aria2_enabled"):
         cfg[k] = bool(cfg.get(k))
+    # aria2 参数收敛
+    for k in ("aria2_conn", "aria2_split"):
+        try:
+            cfg[k] = max(1, min(16, int(cfg.get(k) or 9)))
+        except Exception:
+            cfg[k] = 9
+    try:
+        cfg["aria2_speed"] = max(0, min(200, int(cfg.get("aria2_speed") or 0)))
+    except Exception:
+        cfg["aria2_speed"] = 0
+    if str(cfg.get("aria2_min_split") or "") not in ("1M", "4M", "8M", "16M"):
+        cfg["aria2_min_split"] = "1M"
+    cfg["aria2_extra"] = str(cfg.get("aria2_extra") or "")[:200]
     if cfg.get("theme") not in ("dark", "light", "auto"):
         cfg["theme"] = "dark"
     for k, v in (("max_retries", 4), ("request_timeout", 30), ("priority_boost", 50),
@@ -416,6 +438,12 @@ def save_config(cfg: dict) -> dict:
         CONFIG_PATH.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception as e:
         log(f"保存配置失败：{e}")
+    try:
+        cfg2 = load_config()
+        if cfg2.get("aria2_enabled") and aria2_path(cfg2):
+            write_aria2_conf(cfg2)
+    except Exception:
+        pass
     return load_config()
 
 
@@ -431,6 +459,9 @@ def public_config(cfg: dict | None = None) -> dict:
         "cookies_file": cfg["cookies_file"], "auto_parse": cfg["auto_parse"],
         "clipboard_watch": cfg["clipboard_watch"], "theme": cfg["theme"],
         "aria2_path": cfg["aria2_path"],
+        "aria2_enabled": cfg["aria2_enabled"], "aria2_conn": cfg["aria2_conn"],
+        "aria2_split": cfg["aria2_split"], "aria2_min_split": cfg["aria2_min_split"],
+        "aria2_speed": cfg["aria2_speed"], "aria2_extra": cfg["aria2_extra"],
         "autothrottle": cfg["autothrottle"], "max_retries": cfg["max_retries"],
         "request_timeout": cfg["request_timeout"],
         "domain_limits": dict(cfg["domain_limits"]),
@@ -461,15 +492,91 @@ def ffmpeg_path() -> str:
     return found or ""
 
 
-def aria2_path() -> str:
-    cfg = load_config()
+def aria2_path(cfg: dict | None = None) -> str:
+    cfg = cfg or load_config()
     p = cfg.get("aria2_path") or ""
     if p and os.path.exists(p):
         return p
-    for c in (bin_dir() / "aria2c.exe", APP_DIR / "aria2c.exe"):
+    for c in (DATA_DIR / "bin" / "aria2c.exe", bin_dir() / "aria2c.exe",
+              APP_DIR / "aria2c.exe"):
         if c.exists():
             return str(c)
-    return ""
+    return shutil.which("aria2c") or ""
+
+
+def aria2_version() -> str:
+    exe = aria2_path()
+    if not exe:
+        return ""
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                             timeout=15, creationflags=_NO_WINDOW)
+        first = (out.stdout or out.stderr or "").splitlines()
+        # 第一行形如：aria2 version 1.37.0
+        return first[0].strip().replace("aria2 version ", "") if first else ""
+    except Exception:
+        return ""
+
+
+def aria2_conf_path() -> Path:
+    return DATA_DIR / "aria2.conf"
+
+
+def write_aria2_conf(cfg: dict | None = None) -> Path:
+    """生成 aria2.conf；改配置即重写，用户也可以直接编辑这个文件。"""
+    cfg = cfg or load_config()
+    conn = int(cfg.get("aria2_conn") or 9)
+    split = int(cfg.get("aria2_split") or 9)
+    min_split = str(cfg.get("aria2_min_split") or "1M")
+    speed = int(cfg.get("aria2_speed") or 0)
+    lines = [
+        "# VideoGrabber 生成的 aria2 配置（改完保存，下次下载生效）",
+        "continue=true",
+        "always-resume=false",
+        "auto-file-renaming=false",
+        "allow-overwrite=true",
+        "file-allocation=none",
+        "disk-cache=32M",
+        # 国内很多网络 IPv6 不通，aria2 默认会优先 AAAA 导致全线 ERR
+        "disable-ipv6=true",
+        "async-dns=true",
+        "max-connection-per-server=%d" % conn,
+        "split=%d" % split,
+        "min-split-size=%s" % min_split,
+        "max-tries=5",
+        "retry-wait=2",
+        "connect-timeout=15",
+        "timeout=30",
+        "lowest-speed-limit=10K",
+        "summary-interval=0",
+        "console-log-level=warn",
+        "remote-time=true",
+        "content-disposition-default-utf8=true",
+        "check-certificate=false",
+    ]
+    if speed > 0:
+        lines.append("max-overall-download-limit=%dM" % speed)
+    if cfg.get("proxy"):
+        lines.append("all-proxy=%s" % cfg["proxy"])
+    cfg_path = aria2_conf_path()
+    try:
+        cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception as e:
+        log(f"写 aria2.conf 失败：{e}")
+    return cfg_path
+
+
+def aria2_args(cfg: dict | None = None) -> list:
+    """传给 yt-dlp external_downloader 的 aria2c 参数。"""
+    cfg = cfg or load_config()
+    args = ["--conf-path", str(write_aria2_conf(cfg)), "--disable-ipv6=true"]
+    args += ["-x", str(int(cfg.get("aria2_conn") or 9)),
+             "-s", str(int(cfg.get("aria2_split") or 9)),
+             "-k", str(cfg.get("aria2_min_split") or "1M")]
+    extra = str(cfg.get("aria2_extra") or "").strip()
+    if extra:
+        args += shlex.split(extra, posix=False)
+    return args
 
 
 def ytdlp_version() -> str:
@@ -544,9 +651,11 @@ def base_opts(cfg: dict | None = None) -> dict:
             "subtitleslangs": ["zh-Hans", "zh-CN", "zh", "en"],
             "subtitlesformat": "srt/best",
         })
-    if cfg.get("turbo") and aria2_path():
-        opts["external_downloader"] = aria2_path()
-        opts["external_downloader_args"] = {"aria2c": ["-x", "16", "-s", "16", "-k", "1M"]}
+    exe = aria2_path(cfg)
+    if (cfg.get("turbo") or cfg.get("aria2_enabled")) and exe:
+        opts["external_downloader"] = exe
+        opts["external_downloader_args"] = {"aria2c": aria2_args(cfg)}
+        opts["http_chunk_size"] = 10485760
     cookie_file = _cookie_file(cfg)
     if cookie_file:
         opts["cookiefile"] = cookie_file
@@ -1134,27 +1243,42 @@ def install_ytdlp_update() -> dict:
         return {"ok": False, "error": str(e)}
 
 
-def install_aria2() -> dict:
-    """从 GitHub Releases 下载 aria2 1.37.0。"""
+def install_aria2(mirror: str = "") -> dict:
+    """下载 aria2c.exe 到数据目录 bin\\（不落地到程序目录，桌面保持干净）。"""
     try:
-        api = "https://api.github.com/repos/aria2/aria2/releases/latest"
-        req = urllib.request.Request(api, headers={"User-Agent": UA})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
         url = ""
-        for asset in data.get("assets") or []:
-            name = str(asset.get("name") or "")
-            if "win" in name.lower() and name.lower().endswith(".zip"):
-                url = asset.get("browser_download_url") or ""
-                break
+        try:
+            api = "https://api.github.com/repos/aria2/aria2/releases/latest"
+            req = urllib.request.Request(api, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+            for asset in data.get("assets") or []:
+                name = str(asset.get("name") or "")
+                if "win" in name.lower() and name.lower().endswith(".zip"):
+                    url = asset.get("browser_download_url") or ""
+                    break
+        except Exception as e:
+            log(f"查询 aria2 最新版失败（改用固定地址）：{e}")
         if not url:
-            return {"ok": False, "error": "没有找到 Windows 版 aria2 压缩包"}
+            # API 限流 / 无网时的兜底：1.37.0 官方 Windows 64 位构建
+            url = ("https://github.com/aria2/aria2/releases/download/"
+                   "release-1.37.0/aria2-1.37.0-win-64bit-build1.zip")
         import io
         import zipfile
         buf = io.BytesIO()
-        with urllib.request.urlopen(url, timeout=120) as r:
-            buf.write(r.read())
-        target = bin_dir() / "aria2c.exe"
+        last_err = ""
+        for u in update_candidates(url, mirror):
+            try:
+                with urllib.request.urlopen(u, timeout=180) as r:
+                    buf = io.BytesIO(r.read())
+                break
+            except Exception as e:
+                last_err = str(e)
+                log(f"aria2 下载失败（{u[:48]}…）：{e}")
+        if not buf.getbuffer().nbytes:
+            return {"ok": False, "error": "下载失败：" + (last_err or "无可用镜像")}
+        target = DATA_DIR / "bin" / "aria2c.exe"
+        target.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(buf) as z:
             for info in z.infolist():
                 if info.filename.endswith("aria2c.exe"):
@@ -1163,10 +1287,20 @@ def install_aria2() -> dict:
                     break
         if not target.exists():
             return {"ok": False, "error": "压缩包里没有 aria2c.exe"}
-        save_config({"aria2_path": str(target)})
-        return {"ok": True, "path": str(target)}
+        save_config({"aria2_path": str(target), "aria2_enabled": True})
+        return {"ok": True, "path": str(target), "version": aria2_version()}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+def aria2_status() -> dict:
+    exe = aria2_path()
+    conf = aria2_conf_path()
+    return {
+        "installed": bool(exe), "path": exe, "version": aria2_version() if exe else "",
+        "conf": str(conf), "conf_exists": conf.exists(),
+        "enabled": bool(load_config().get("aria2_enabled")),
+    }
 
 
 # ---------------------------------------------------------------- 应用自更新
