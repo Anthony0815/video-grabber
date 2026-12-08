@@ -170,6 +170,16 @@
         <label class="field"><span>单站并发 <em id="domainLimitVal">3</em></span>
           <input id="domainLimit" type="range" min="1" max="6" step="1" value="3">
           <small class="hint">同一网站同时最多几个请求，防触发风控。</small></label>
+        <label class="field"><span>解析后自动选档</span>
+          <select id="autoQuality">
+            <option value="best" selected>最高画质（推荐）</option>
+            <option value="1080">固定 1080P</option>
+            <option value="720">固定 720P</option>
+            <option value="480">固定 480P</option>
+            <option value="360">固定 360P</option>
+            <option value="off">不自动，手动选</option>
+          </select>
+          <small class="hint">解析出结果后自动替每张卡选好档位；仍可在卡片上改。音乐固定选 MP3。</small></label>
         <div class="field"><span>编码兼容</span>
           <label class="checkline"><input id="preferH264" type="checkbox" checked><span>优先 H.264（推荐）</span></label>
           <small class="hint">关闭后优先 AV1/HEVC，体积小但部分播放器打不开。</small></div>
