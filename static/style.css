@@ -472,3 +472,13 @@ html[data-theme="light"] .palette { background: rgba(15, 23, 42, .3); }
   0%, 100% { box-shadow: none; }
   25%, 75% { box-shadow: 0 0 0 2px rgba(124, 92, 255, .45); border-radius: 10px; }
 }
+
+/* ---- v5.1.7 登录面板上移 ---- */
+.login-panel .panel-head { margin-bottom: 10px; }
+.login-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 2px; }
+.login-grid .btn { justify-content: center; padding: 8px 6px; font-size: 12px; }
+.login-grid .btn .ic { width: 14px; height: 14px; }
+.login-panel .login-status { margin-top: 10px; line-height: 1.6; }
+.login-panel #loginCancelBtn { margin-top: 8px; }
+.login-panel .note { margin: 8px 0 0; }
+@media (max-width: 760px) { .kbd-hint { display: none; } }
