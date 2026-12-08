@@ -172,7 +172,8 @@ def api_download():
         title=str(data.get("title") or ""), thumbnail=str(data.get("thumbnail") or ""),
         extractor=str(data.get("extractor") or ""),
         duration=float(data.get("duration") or 0),
-        priority=int(data.get("priority") or 100))
+        priority=int(data.get("priority") or 100),
+        expected=int(data.get("filesize") or 0))
     return jsonify({"ok": True, "task": task})
 
 
@@ -186,6 +187,7 @@ def api_download_batch():
     n = eng.add_many(urls, str(data.get("quality") or "best"),
                      priority=int(data.get("priority") or 100))
     return jsonify({"ok": True, "added": n, "total": len(urls)})
+
 
 
 # --------------------------------------------------------------------- 任务
@@ -535,24 +537,42 @@ def api_cleanup():
 
 
 # --------------------------------------------------------------------- 登录
-_LOGIN = {"state": "idle", "message": "未登录", "thread": None}
+_LOGIN = {"state": "idle", "message": "未登录", "thread": None, "site": ""}
+
+# 站点 → (登录页, cookie 判定, 展示名)
+LOGIN_SITES = {
+    "douyin": ("https://www.douyin.com/", ("sessionid", "ttwid", "passport_csrf_token"), "抖音"),
+    "netease": ("https://music.163.com/", ("MUSIC_U", "MUSIC_A", "__csrf"), "网易云音乐"),
+    "qqmusic": ("https://y.qq.com/", ("qm_keyst", "qqmusic_key", "uin", "wxuin"), "QQ音乐"),
+    "bilibili": ("https://www.bilibili.com/", ("SESSDATA", "bili_jct"), "B站"),
+}
 
 
 @app.post("/api/login/douyin")
 def api_login_douyin():
-    import browser
-    from crawler.middlewares import classify_site
+    return _start_login("douyin")
 
+
+@app.post("/api/login/<site>")
+def api_login_site(site):
+    return _start_login(str(site).lower())
+
+
+def _start_login(site: str):
+    import browser
+
+    if site not in LOGIN_SITES:
+        return jsonify({"ok": False, "error": "不支持该站点"}), 400
     if _LOGIN.get("state") == "running":
         return jsonify({"ok": True, "state": "running", "message": "登录窗口已打开"})
+    url, needles, label = LOGIN_SITES[site]
 
     def worker():
-        _LOGIN.update(state="running", message="正在启动登录窗口…")
+        _LOGIN.update(state="running", message=f"正在打开{label}登录窗口…", site=site)
         try:
             b = browser.Browser(str(core.PROFILE_DIR), str(core.PORT_FILE), headless=False)
             b.ensure()
-            ck = b.login("https://www.douyin.com/", lambda c: "sessionid" in c
-                        or "ttwid" in c or "passport_csrf_token" in c, timeout=180)
+            ck = b.login(url, lambda c: any(k in c for k in needles), timeout=180)
             try:
                 b.stop()
             except Exception:
@@ -560,22 +580,27 @@ def api_login_douyin():
             if not ck:
                 _LOGIN.update(state="error", message="没有抓到登录 Cookie，请重试")
                 return
-            core.save_cookies(ck)
-            _LOGIN.update(state="ok", message=f"已保存 {len(ck)} 个 Cookie")
-            core.log(f"抖音登录成功：{len(ck)} 个 Cookie → {core.COOKIE_PATH}")
+            core.save_cookies(ck)          # 合并写入，不覆盖其它站点
+            _LOGIN.update(state="ok", message=f"{label}：已保存 {len(ck)} 个 Cookie")
+            core.log(f"{label}登录成功：{len(ck)} 个 Cookie → {core.COOKIE_PATH}")
         except Exception as e:
             _LOGIN.update(state="error", message=str(e)[:200])
-            core.log("登录失败：" + str(e))
+            core.log(f"{label}登录失败：" + str(e))
 
     t = threading.Thread(target=worker, daemon=True)
     _LOGIN["thread"] = t
     t.start()
-    return jsonify({"ok": True, "state": "running", "message": "已启动登录窗口，请扫码"})
+    return jsonify({"ok": True, "state": "running", "message": f"已启动{label}登录窗口，请扫码/登录"})
 
 
 @app.get("/api/login/douyin/status")
 def api_login_status():
-    return jsonify({"state": _LOGIN["state"], "message": _LOGIN["message"]})
+    return jsonify({"state": _LOGIN["state"], "message": _LOGIN["message"], "site": _LOGIN.get("site", "")})
+
+
+@app.get("/api/login/status")
+def api_login_status_all():
+    return jsonify({"state": _LOGIN["state"], "message": _LOGIN["message"], "site": _LOGIN.get("site", "")})
 
 
 @app.post("/api/login/logout")
