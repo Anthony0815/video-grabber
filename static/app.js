@@ -84,6 +84,8 @@
     taskOrder: [],
     parsed: [],
     selected: new Set(),
+    qsel: new Map(),
+    autoQuality: 'best',
     history: [],
     siteFilter: '',
     historyQuery: '',
@@ -155,6 +157,8 @@
     chk('autoParse', c.auto_parse !== false);
     chk('clipboardWatch', c.clipboard_watch);
     chk('crawlerThrottle', c.autothrottle !== false);
+    set('autoQuality', c.auto_quality || 'best');
+    state.autoQuality = c.auto_quality || 'best';
     const txt = (id, v) => { const el = $('#' + id); if (el) el.textContent = v; };
     txt('concurrentVal', c.concurrent ?? 3);
     txt('fragmentsVal', c.fragments ?? 4);
@@ -199,6 +203,7 @@
       auto_parse: c('autoParse'),
       clipboard_watch: c('clipboardWatch'),
       autothrottle: c('crawlerThrottle'),
+      auto_quality: v('autoQuality') || 'best',
     };
   }
 
@@ -207,6 +212,7 @@
     if (!body.download_dir) delete body.download_dir;
     const d = await api('/api/config', { method: 'POST', body });
     state.config = d.config;
+    state.autoQuality = d.config.auto_quality || 'best';
     state.watching = !!d.config.clipboard_watch;
     if (!silent) toast('设置已保存');
     return d.config;
@@ -250,6 +256,7 @@
       const d = await api('/api/parse', { method: 'POST', body: { text } });
       state.parsed = d.items || [];
       state.selected = new Set(state.parsed.map((_, i) => i));
+      state.qsel = new Map();
       renderParsed();
       renderParseErrors(d.errors || []);
       state.lastParseAt = Date.now();
@@ -303,6 +310,27 @@
       idxs.forEach((idx) => host.appendChild(parsedCard(items[idx], idx)));
       list.appendChild(host);
     });
+  }
+
+  function autoPickQuality(d) {
+    const qs = (d && d.qualities || []).filter((q) => q && q.value);
+    if (!qs.length) return '';
+    const mode = String(state.autoQuality || 'best');
+    if (mode === 'off') return '';
+    if (d.kind === 'music' || mode === 'best') return qs[0].value;
+    const want = Number(mode);
+    if (!want) return qs[0].value;
+    const heightOf = (q) => {
+      const m = /(\d{3,4})\s*P/i.exec(q.label || '');
+      if (m) return Number(m[1]);
+      const n = Number(String(q.value).replace(/[^\d]/g, ''));
+      return n >= 144 && n <= 4320 ? n : 0;
+    };
+    const exact = qs.find((q) => heightOf(q) === want);
+    if (exact) return exact.value;
+    const lower = qs.filter((q) => heightOf(q) && heightOf(q) < want)
+      .sort((a, b) => heightOf(b) - heightOf(a))[0];
+    return (lower || qs[qs.length - 1]).value;
   }
 
   function parsedCard(it, idx) {
@@ -362,7 +390,33 @@
     dl.className = 'btn primary small';
     dl.innerHTML = I('download', 14) + ' 下载';
     dl.onclick = () => downloadOne(idx, sel.value);
+
+    // 自动选档：解析完就替用户选好，可随时在卡片上改
+    let picked = state.qsel.has(idx) ? state.qsel.get(idx) : autoPickQuality(d);
+    if (!picked) {
+      const ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = '请选择清晰度…';
+      sel.insertBefore(ph, sel.firstChild);
+    }
+    sel.value = picked || '';
+    if (picked && !state.qsel.has(idx)) state.qsel.set(idx, picked);
+
+    const tag = document.createElement('span');
+    tag.className = 'auto-tag';
+    const refreshTag = () => {
+      const auto = !!state.qsel.get(idx) && !!autoPickQuality(d) && state.qsel.get(idx) === autoPickQuality(d);
+      tag.textContent = auto ? '自动' : '';
+      tag.style.display = auto ? '' : 'none';
+    };
+    sel.onchange = () => {
+      state.qsel.set(idx, sel.value);
+      refreshTag();
+    };
+    refreshTag();
+
     qrow.appendChild(sel);
+    qrow.appendChild(tag);
     qrow.appendChild(dl);
 
     card.appendChild(check);
@@ -389,6 +443,8 @@
     const it = state.parsed[idx];
     if (!it) return;
     const d = it.data || {};
+    if (!quality) { toast('请先在卡片上选择清晰度', 'warn'); return; }
+    state.qsel.set(idx, quality);
     try {
       await api('/api/download', {
         method: 'POST',
@@ -409,7 +465,9 @@
   function downloadIndices(list) {
     list.forEach((i) => {
       const it = state.parsed[i];
-      if (it) downloadOne(i, 'best');
+      if (!it) return;
+      const q = state.qsel.get(i) || autoPickQuality(it.data || {});
+      if (q) downloadOne(i, q);
     });
   }
 
