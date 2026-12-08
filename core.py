@@ -21,10 +21,11 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.1.3"
+VERSION = "5.1.5"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -689,7 +690,9 @@ def music_qualities(info: dict) -> list[dict]:
     }]
     if not lossless:
         out.append({
-            "value": "flac", "label": "无损 FLAC", "desc": "需要会员音源；无会员只会拿到试听片段",
+            "value": "flac", "label": "FLAC（自转）",
+            "desc": (f"源是有损 {int(src_abr)} kbps，转 FLAC 只增体积不减质" if src_abr
+                     else "源非无损，转 FLAC 只增体积"),
             "size": est(900),
         })
     return out
@@ -1232,10 +1235,62 @@ def _is_playlist_url(u: str) -> bool:
 _PARSE_CACHE: dict[str, tuple[float, dict]] = {}
 
 
+MUSIC_SHORT_HOSTS = ("163cn.tv", "163cn.cn", "c6.y.qq.com", "c.y.qq.com")
+
+
+def normalize_url(url: str) -> str:
+    """把音乐 App 的分享链接还原成可解析的页面链接。
+
+    - 163cn.tv / 163cn.cn 短链：跟随一次重定向
+    - music.163.com/share/{song,album,playlist}?id=  → /{kind}?id=
+    - music.163.com/#/song?id=                      → /song?id=
+    - y.music.163.com/m/song?id=                    → music.163.com/song?id=
+    """
+    u = (url or "").strip()
+    if not u:
+        return u
+    try:
+        parts = urlsplit(u)
+    except Exception:
+        return u
+    host = (parts.netloc or "").lower()
+    if host in MUSIC_SHORT_HOSTS or host.endswith(".163cn.tv"):
+        try:
+            req = urllib.request.Request(u, method="HEAD", headers={"User-Agent": UA_STRING})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                u = r.geturl() or u
+            parts = urlsplit(u)
+            host = (parts.netloc or "").lower()
+        except Exception:
+            return u
+    if not host.endswith("music.163.com"):
+        return u
+
+    path = parts.path or "/"
+    frag = parts.fragment or ""
+    sid = (parse_qs(parts.query or "").get("id") or [""])[0]
+    kind = ""
+    # 形如 #/song?id=123 的分享页：参数在 fragment 里
+    if frag:
+        m2 = re.match(r"^/?(song|album|playlist)\?id=(\d+)", frag)
+        if m2:
+            kind = m2.group(1)
+            sid = sid or m2.group(2)
+    if not kind:
+        m = re.match(r"^/(?:share/|m/)?(song|album|playlist)/?$", path)
+        if m:
+            kind = m.group(1)
+    if not kind and path in ("", "/") and sid:
+        kind = "song"
+    if kind and sid:
+        return f"https://music.163.com/{kind}?id={sid}"
+    return u
+
 def parse_one(url: str, cfg: dict | None = None, *, allow_playlist: bool = True) -> dict:
     """解析单个 URL，返回前端需要的 item 结构。"""
     cfg = cfg or load_config()
     ensure_bilibili_patch()
+    url = normalize_url(url)
     ttl = int(cfg.get("parse_cache_ttl") or 600)
     hit = _PARSE_CACHE.get(url)
     if hit and time.time() - hit[0] < ttl:
@@ -1259,8 +1314,17 @@ def parse_one(url: str, cfg: dict | None = None, *, allow_playlist: bool = True)
     if _is_playlist_url(url):
         opts["extract_flat"] = "in_playlist"
         opts["playlistend"] = 200
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=False)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:
+        if is_music_url(url):
+            raise ValueError(
+                f"这条音乐链接解析失败（{type(exc).__name__}）。"
+                "分享短链/分享页可能已失效，请到网页版歌曲页复制形如 "
+                f"https://music.163.com/song?id=数字 的链接后重试。原文：{str(exc)[:160]}"
+            ) from exc
+        raise
     if info is None:
         raise ValueError("解析失败：没有返回视频信息（可能需要登录或 Cookie）")
     if info.get("_type") == "playlist":
