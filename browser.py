@@ -97,6 +97,30 @@ def existing_debug_port(profile_dir: str) -> int:
     return 0
 
 
+
+def cancel_login(profile_dir: str) -> int:
+    """按 --user-data-dir 结束仍在跑登录窗口的浏览器进程，返回结束的进程数。"""
+    target = str(Path(profile_dir)).lower().replace("/", "\\")
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
+          "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
+    killed = 0
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                             capture_output=True, text=True, timeout=25).stdout or "[]"
+        rows = json.loads(out) if out.strip() else []
+        if isinstance(rows, dict):
+            rows = [rows]
+        for row in rows:
+            cmd = (row.get("CommandLine") or "").lower().replace("/", "\\")
+            if target and target in cmd:
+                subprocess.run(["taskkill", "/F", "/PID", str(row.get("ProcessId"))],
+                               capture_output=True)
+                killed += 1
+    except Exception:
+        pass
+    return killed
+
+
 class Page:
     """单个标签页的 CDP 会话。"""
 
