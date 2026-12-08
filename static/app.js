@@ -870,6 +870,43 @@
     });
   }
 
+  // ---------------------------------------------------------------- 站点目录
+  let sitesCache = null;
+
+  function renderSites(keyword) {
+    const body = $('#sitesBody');
+    const kw = (keyword || '').trim().toLowerCase();
+    const groups = (sitesCache && sitesCache.groups) || [];
+    let shown = 0;
+    const html = groups.map((g) => {
+      const items = g.items.filter((it) => !kw || (it[0] + ' ' + it[1] + ' ' + (it[2] || '')).toLowerCase().includes(kw));
+      if (!items.length) return '';
+      shown += items.length;
+      return '<div class="sites-group"><h4>' + esc(g.group) + '</h4><div class="sites-grid">' +
+        items.map((it) => '<div class="site-chip"><b>' + esc(it[0]) + '</b><small>' + esc(it[1]) + '</small>' +
+          (it[2] ? '<span class="tag">' + esc(it[2]) + '</span>' : '') + '</div>').join('') +
+        '</div></div>';
+    }).join('');
+    body.innerHTML = shown ? html : '<p class="muted" style="padding:20px 0">没找到匹配的站点，直接粘贴链接试试，yt-dlp 可能也支持。</p>';
+    $('#sitesCount').textContent = (sitesCache ? sitesCache.count : 0) + ' 个常用站点';
+    $('#sitesExtractors').textContent = String((sitesCache && (sitesCache.extractors || sitesCache.total)) || 1000);
+  }
+
+  async function openSites() {
+    $('#sitesPanel').hidden = false;
+    $('#sitesSearch').focus();
+    if (sitesCache) { renderSites(''); return; }
+    $('#sitesBody').innerHTML = '<p class="muted" style="padding:20px 0">加载中…</p>';
+    try {
+      sitesCache = await api('/api/sites');
+      renderSites('');
+    } catch (e) {
+      $('#sitesBody').innerHTML = '<p class="muted" style="padding:20px 0">加载失败：' + esc(e.message) + '</p>';
+    }
+  }
+
+  function closeSites() { $('#sitesPanel').hidden = true; }
+
   // ---------------------------------------------------------------- 工具箱
   function showDrawer(title, body, isHtml = false) {
     $('#drawerTitle').textContent = title;
@@ -1205,6 +1242,11 @@ function openLoginPanel() {
     $('#themeBtn').onclick = cycleTheme;
     $('#paletteBtn').onclick = openPalette;
     $('#toolsBtn').onclick = () => $('#toolsPanel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const sitesBtn = $('#sitesBtn');
+    if (sitesBtn) sitesBtn.onclick = openSites;
+    $('#sitesClose').onclick = closeSites;
+    $('#sitesPanel').onclick = (e) => { if (e.target.id === 'sitesPanel') closeSites(); };
+    $('#sitesSearch').oninput = (e) => renderSites(e.target.value);
     const cancelLogin = $('#loginCancelBtn');
     if (cancelLogin) cancelLogin.onclick = async () => {
       try { const r = await api('/api/login/cancel', { method: 'POST' });
