@@ -223,10 +223,13 @@ class Browser:
         self.port = int(port or 0)
         self.proc: subprocess.Popen | None = None
         self._log = log or (lambda *_a, **_k: None)
+
+    def log(self, msg: str) -> None:
+        self._log(msg)
         self._new_page_seq = 0
 
     # -------------------------------------------------------------- 生命周期
-    def _spawn_args(self, port: int) -> list[str]:
+    def _spawn_args(self, port: int, start_url: str = "", rules: str = "") -> list[str]:
         args = [
             self.exe,
             f"--remote-debugging-port={port}",
@@ -234,13 +237,15 @@ class Browser:
             "--no-first-run", "--no-default-browser-check", "--disable-features=Translate",
             "--disable-background-networking", "--disable-sync", "--disable-extensions",
             "--metrics-recording-only", "--mute-audio", "--disable-dev-shm-usage",
-            "--window-size=1280,900", "about:blank",
+            "--window-size=1280,900", "--new-window", start_url or "about:blank",
         ]
+        if rules:
+            args.insert(-2, f"--host-resolver-rules={rules}")
         if self.headless:
             args.insert(1, "--headless=new")
         return args
 
-    def ensure(self, timeout: float = 25.0) -> int:
+    def ensure(self, timeout: float = 25.0, start_url: str = "", rules: str = "") -> int:
         os.makedirs(self.profile_dir, exist_ok=True)
         # 1) 已记录的端口
         try:
@@ -262,7 +267,7 @@ class Browser:
         port = self.port or free_port()
         self.port = port
         kwargs = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if self.headless else {}
-        self.proc = subprocess.Popen(self._spawn_args(port), stdout=subprocess.DEVNULL,
+        self.proc = subprocess.Popen(self._spawn_args(port, start_url, rules), stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, close_fds=True, **kwargs)
         deadline = time.time() + timeout
         while time.time() < deadline:
@@ -309,6 +314,32 @@ class Browser:
         page.call("Page.enable", {})
         page.call("Runtime.enable", {})
         return page
+
+    def first_page(self, prefer_url: str = "", timeout: float = 15.0) -> Page:
+        """等登录窗口把页面加载出来，接管那个标签页（绝不关标签，避免把登录窗口关掉）。"""
+        port = self.ensure()
+        host = (prefer_url.split("//")[-1].split("/")[0] if prefer_url else "").lower()
+        deadline = time.time() + timeout
+        last = None
+        while time.time() < deadline:
+            tabs = []
+            try:
+                tabs = _http_json(f"http://127.0.0.1:{port}/json/list") or []
+            except Exception:
+                tabs = []
+            pages = [t for t in tabs if t.get("type") == "page"]
+            cand = [t for t in pages if host and host in (t.get("url") or "")]
+            cand = cand or [t for t in pages if (t.get("url") or "").startswith("http")]
+            if cand and cand[0].get("webSocketDebuggerUrl"):
+                try:
+                    page = Page(cand[0]["webSocketDebuggerUrl"], timeout=30)
+                    page.call("Page.enable", {})
+                    page.call("Runtime.enable", {})
+                    return page
+                except Exception as e:
+                    last = e
+            time.sleep(0.4)
+        return self.new_page(prefer_url or "about:blank")
 
     def close_tab(self, page: Page, target_id: str = "") -> None:
         try:
@@ -416,13 +447,49 @@ class Browser:
         return ""
 
     # -------------------------------------------------------------- 登录
+    @staticmethod
+    def resolver_rules_for(url: str) -> str:
+        """有些站点 DNS 解析到不通的 CDN 节点，这里挑一个能连的 IP 映射过去。"""
+        import socket
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower()
+        candidates = {
+            "music.163.com": ["59.111.181.60", "59.111.19.33", "220.197.30.67", "59.111.181.38"],
+            "y.music.163.com": ["59.111.181.60", "59.111.19.33"],
+        }.get(host) or []
+        for ip in candidates:
+            s = socket.socket()
+            s.settimeout(3)
+            try:
+                s.connect((ip, 443))
+                return f"MAP {host} {ip}"
+            except Exception:
+                continue
+            finally:
+                s.close()
+        return ""
+
     def login(self, url: str, cookie_test, *, timeout: float = 180.0,
               progress=None) -> dict:
         """打开登录页，轮询 Cookie 直到 cookie_test(cookies) 返回真值。"""
-        page = self.new_page("about:blank")
+        rules = self.resolver_rules_for(url)
+        if rules:
+            self.log(f"登录页 DNS 兜底：{rules}")
+        self.ensure(start_url=url, rules=rules)
+        page = self.first_page(url)
+        try:
+            page.call("Page.bringToFront", {}, timeout=5)
+        except Exception:
+            pass
         try:
             page.call("Network.enable", {})
-            page.call("Page.navigate", {"url": url})
+            try:
+                cur = page.call("Runtime.evaluate", {"expression": "location.href", "returnByValue": True})
+                href = ((cur.get("result") or {}).get("value") or "")
+            except Exception:
+                href = ""
+            if not href.startswith("http"):
+                page.call("Page.navigate", {"url": url})
             deadline = time.time() + timeout
             misses = 0
             while time.time() < deadline:
