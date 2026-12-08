@@ -275,7 +275,7 @@
     const list = $('#parseList');
     list.innerHTML = '';
     const items = state.parsed;
-    $('#parseSummary').textContent = items.length ? `${items.length} 个视频 · 已选 ${state.selected.size}` : '没有结果';
+    $('#parseSummary').textContent = items.length ? `${items.length} 项 · 已选 ${state.selected.size}` : '没有结果';
     if (!items.length) { list.innerHTML = '<div class="empty small"><p>没有解析到内容</p></div>'; return; }
 
     // 按合集分组
@@ -319,7 +319,7 @@
     cb.onchange = () => {
       if (cb.checked) state.selected.add(idx); else state.selected.delete(idx);
       card.classList.toggle('selected', cb.checked);
-      $('#parseSummary').textContent = `${state.parsed.length} 个视频 · 已选 ${state.selected.size}`;
+      $('#parseSummary').textContent = `${state.parsed.length} 项 · 已选 ${state.selected.size}`;
     };
     check.appendChild(cb);
 
@@ -339,10 +339,12 @@
     const meta = document.createElement('div');
     meta.className = 'task-meta';
     const bits = [];
+    if (d.kind === 'music') bits.push('<span class="badge badge-music">♪ 音乐</span>');
     if (it.downloaded) bits.push('<span class="badge badge-downloaded">' + I('check', 12) + ' 已下载</span>');
     if (d.extractor) bits.push('<span>' + esc(d.extractor) + '</span>');
     if (d.duration) bits.push('<span class="dur">' + fmtDur(d.duration) + '</span>');
-    if (d.uploader) bits.push('<span>' + esc(d.uploader) + '</span>');
+    if (d.album) bits.push('<span>' + esc(d.album) + '</span>');
+    if (d.artist || d.uploader) bits.push('<span>' + esc(d.artist || d.uploader) + '</span>');
     meta.innerHTML = bits.join('');
     main.appendChild(title);
     main.appendChild(meta);
@@ -974,32 +976,36 @@
 
   // ---------------------------------------------------------------- 登录
   let loginTimer = null;
-  async function startLogin() {
-    const btn = $('#loginDouyinBtn');
-    btn.disabled = true;
+  const LOGIN_LABEL = { douyin: '抖音', netease: '网易云', qqmusic: 'QQ音乐', bilibili: 'B站' };
+  async function startLogin(site) {
+    site = site || 'douyin';
+    const label = LOGIN_LABEL[site] || site;
+    const btns = ['#loginDouyinBtn', '#loginNeteaseBtn', '#loginQQMusicBtn', '#loginBiliBtn']
+      .map((s) => $(s)).filter(Boolean);
+    btns.forEach((b) => { b.disabled = true; });
     const st = $('#loginStatus');
-    st.textContent = '正在打开登录窗口…';
+    st.textContent = '正在打开' + label + '登录窗口…';
     try {
-      await api('/api/login/douyin', { method: 'POST' });
+      await api('/api/login/' + site, { method: 'POST' });
       if (loginTimer) clearInterval(loginTimer);
       loginTimer = setInterval(async () => {
         try {
-          const d = await api('/api/login/douyin/status');
+          const d = await api('/api/login/status');
           st.textContent = d.message || d.state;
           if (d.state === 'ok') {
-            clearInterval(loginTimer); loginTimer = null; btn.disabled = false;
-            st.textContent = '✓ ' + d.message + '，可以解析抖音了';
-            toast('抖音登录成功', 'ok');
+            clearInterval(loginTimer); loginTimer = null; btns.forEach((b) => { b.disabled = false; });
+            st.textContent = '✓ ' + d.message + '，可以解析' + label + '了';
+            toast(label + '登录成功', 'ok');
             loadStatus();
           } else if (d.state === 'error') {
-            clearInterval(loginTimer); loginTimer = null; btn.disabled = false;
+            clearInterval(loginTimer); loginTimer = null; btns.forEach((b) => { b.disabled = false; });
             st.textContent = '登录失败：' + d.message;
           }
         } catch (e) { /* ignore */ }
       }, 1500);
     } catch (e) {
       st.textContent = '登录启动失败：' + (e.message || e);
-      btn.disabled = false;
+      btns.forEach((b) => { b.disabled = false; });
     }
   }
 
@@ -1127,7 +1133,10 @@
     $('#updateBtn').onclick = checkUpdate;
     $('#dataDirBtn').onclick = openDataDir;
     $('#cleanupBtn').onclick = cleanupJunk;
-    $('#loginDouyinBtn').onclick = startLogin;
+    $('#loginDouyinBtn').onclick = () => startLogin('douyin');
+    const lb = $('#loginNeteaseBtn'); if (lb) lb.onclick = () => startLogin('netease');
+    const lq = $('#loginQQMusicBtn'); if (lq) lq.onclick = () => startLogin('qqmusic');
+    const lv = $('#loginBiliBtn'); if (lv) lv.onclick = () => startLogin('bilibili');
     $('#drawerClose').onclick = () => { $('#drawer').hidden = true; };
     $('#historySearch').oninput = (e) => { state.historyQuery = e.target.value; renderHistory(); };
     $('#exportHistoryBtn').onclick = () => { location.href = '/api/history/export?format=csv'; };
