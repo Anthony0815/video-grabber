@@ -324,6 +324,7 @@ class Engine:
         ok = False
         try:
             path, info = self._download(task, quality)
+            trial = bool(info.get("_vg_trial"))
             ok = True
             self.store.update_task(tid, status="processing", phase="校验中", progress=100,
                                    speed=0, eta=0)
@@ -352,7 +353,8 @@ class Engine:
                 self.stats.event("error", site, merged.get("error") or "")
                 self.breaker.record(site, False, int((time.time() - started) * 1000))
             else:
-                self.store.update_task(tid, status="completed", phase=None, progress=100,
+                self.store.update_task(tid, status="completed",
+                                       phase=("试听片段（登录后可下完整版）" if trial else None), progress=100,
                                        speed=0, eta=0, filepath=merged.get("filepath"),
                                        filename=merged.get("filename"),
                                        filesize=merged.get("filesize") or 0,
@@ -479,6 +481,14 @@ class Engine:
         if not path or not os.path.exists(path):
             raise FileNotFoundError("下载完成但未找到输出文件")
         if music:
+            try:
+                exp = float(result.get("duration") or task.get("duration") or 0)
+                if core.audio_is_trial(path, exp):
+                    got = core.probe_duration(path)
+                    core.log(f"只拿到试听片段：{os.path.basename(path)}（{got:.0f}s / 应 {exp:.0f}s）")
+                    result["_vg_trial"] = True
+            except Exception:
+                pass
             # 没有 ffprobe 时 yt-dlp 嵌不了封面，自己用 ffmpeg 补一张
             try:
                 if not core.ffprobe_path():
