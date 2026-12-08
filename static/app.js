@@ -376,6 +376,12 @@
     meta.innerHTML = bits.join('');
     main.appendChild(title);
     main.appendChild(meta);
+    if (d.note) {
+      const note = document.createElement('div');
+      note.className = 'parse-note';
+      note.textContent = d.note;
+      main.appendChild(note);
+    }
 
     const qrow = document.createElement('div');
     qrow.className = 'quality-row';
