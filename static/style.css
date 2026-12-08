@@ -1,4 +1,4 @@
-/* ============ 视频下载器 v4.1 · Aurora 设计系统 ============ */
+﻿/* ============ 视频下载器 v4.1 · Aurora 设计系统 ============ */
 :root {
   --bg: #070b14; --panel: rgba(15, 23, 42, .62); --panel-solid: #0f172a;
   --border: rgba(148, 163, 184, .14); --border-strong: rgba(148, 163, 184, .26);
@@ -209,6 +209,9 @@ html[data-theme="light"] .aurora i { opacity: .3; }
 .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); padding: 1.5px 8px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
 .chip.site { color: var(--accent); border-color: rgba(59,130,246,.3); background: var(--accent-soft); }
 .badge-downloaded { font-size: 10.5px; color: var(--ok); border: 1px solid rgba(34,197,94,.35); background: rgba(34,197,94,.1); padding: 1px 7px; border-radius: 999px; }
+.badge-music { font-size: 10.5px; color: var(--accent); border: 1px solid rgba(139,92,246,.35); background: rgba(139,92,246,.12); padding: 1px 7px; border-radius: 999px; }
+.login-row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.login-row .btn { flex: 1 1 auto; justify-content: center; }
 .quality-row { display: flex; flex-direction: column; gap: 7px; }
 .quality-row select {
   width: 100%; background: var(--input); border: 1px solid var(--border); color: var(--text);
@@ -238,10 +241,10 @@ html[data-theme="light"] .aurora i { opacity: .3; }
 /* 没有封面时不能留空轨道，否则正文被挤进 92px 的第一列 */
 .task-card.no-thumb { grid-template-columns: minmax(0, 1fr) auto 72px; grid-template-areas: "body actions spark"; }
 .task-card.no-thumb .task-thumb { display: none; }
-.task-thumb { grid-area: thumb; }
-.task-main { grid-area: body; }
-.task-actions { grid-area: actions; }
-.spark { grid-area: spark; }
+.task-card .task-thumb { grid-area: thumb; }
+.task-card .task-main { grid-area: body; }
+.task-card .task-actions { grid-area: actions; }
+.task-card .spark { grid-area: spark; }
 .task-card:hover { border-color: var(--border-strong); }
 .task-thumb { width: 92px; height: 54px; border-radius: 9px; overflow: hidden; background: var(--panel-solid); position: relative; display: grid; place-items: center; color: var(--faint); }
 .task-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -431,9 +434,9 @@ html[data-theme="light"] .palette { background: rgba(15, 23, 42, .3); }
     grid-template-areas: "thumb body" "actions actions";
   }
   .task-card.no-thumb { grid-template-columns: minmax(0, 1fr); grid-template-areas: "body" "actions"; }
-  .task-thumb { grid-area: thumb; width: 64px; height: 38px; }
-  .task-main { grid-area: body; }
-  .task-actions { grid-area: actions; justify-content: flex-end; }
+  .task-card .task-thumb { grid-area: thumb; width: 64px; height: 38px; }
+  .task-card .task-main { grid-area: body; }
+  .task-card .task-actions { grid-area: actions; justify-content: flex-end; }
   .task-meta .short { display: none; }
   .spark { display: none; }
   .task-stats { gap: 8px; flex-wrap: wrap; }
