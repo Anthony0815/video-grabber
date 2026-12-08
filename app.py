@@ -596,6 +596,18 @@ def _start_login(site: str):
     return jsonify({"ok": True, "state": "running", "message": f"已启动{label}登录窗口，请扫码/登录"})
 
 
+
+@app.post("/api/login/cancel")
+def api_login_cancel():
+    killed = 0
+    try:
+        killed = browser.cancel_login(str(core.PROFILE_DIR))
+    except Exception:
+        pass
+    _LOGIN.update(state="idle", message="已取消登录", site="")
+    return jsonify({"ok": True, "killed": killed, "state": "idle"})
+
+
 @app.get("/api/login/douyin/status")
 def api_login_status():
     return jsonify({"state": _LOGIN["state"], "message": _LOGIN["message"], "site": _LOGIN.get("site", "")})
