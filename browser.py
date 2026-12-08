@@ -104,15 +104,27 @@ def cancel_login(profile_dir: str) -> int:
     ps = ("Get-CimInstance Win32_Process -Filter \"Name='msedge.exe' OR Name='chrome.exe'\" | "
           "Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress")
     killed = 0
+    shells = [shutil.which(x) for x in ("powershell", "pwsh")]
+    shells.append(os.path.join(os.environ.get("SystemRoot", r"C:\\Windows"),
+                              r"System32\\WindowsPowerShell\\v1.0\\powershell.exe"))
+    shells = [x for x in shells if x and os.path.exists(x)]
     try:
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                             capture_output=True, text=True, timeout=25).stdout or "[]"
+        out = ""
+        for sh in shells:
+            r = subprocess.run([sh, "-NoProfile", "-Command", ps],
+                               capture_output=True, text=True, timeout=25)
+            if (r.stdout or "").strip():
+                out = r.stdout
+                break
+        out = out or "[]"
         rows = json.loads(out) if out.strip() else []
         if isinstance(rows, dict):
             rows = [rows]
         for row in rows:
             cmd = (row.get("CommandLine") or "").lower().replace("/", "\\")
-            if target and target in cmd:
+            marked = "--remote-debugging-port" in cmd
+            hit = (target and target in cmd) or (marked and "login-profile" in cmd)
+            if hit:
                 subprocess.run(["taskkill", "/F", "/PID", str(row.get("ProcessId"))],
                                capture_output=True)
                 killed += 1
@@ -304,6 +316,19 @@ class Browser:
         except Exception:
             pass
         page.close()
+
+    def kill_tree(self) -> int:
+        """按进程树强杀当前登录窗口（含渲染进程），返回 1 表示已执行。"""
+        if not self.proc:
+            return 0
+        pid = self.proc.pid
+        self.proc = None
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                           capture_output=True, timeout=20)
+            return 1
+        except Exception:
+            return 0
 
     def stop(self) -> None:
         if self.proc and self.proc.poll() is None:
