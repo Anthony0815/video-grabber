@@ -576,13 +576,18 @@ def _start_login(site: str):
             b = browser.Browser(str(core.PROFILE_DIR), str(core.PORT_FILE), headless=False)
             _LOGIN["browser"] = b
             b.ensure()
-            ck = b.login(url, lambda c: any(k in c for k in needles), timeout=180)
+            res = b.login(url, lambda c: any(k in c for k in needles), timeout=180)
             try:
                 b.stop()
             except Exception:
                 pass
-            if not ck:
-                _LOGIN.update(state="error", message="没有抓到登录 Cookie，请重试")
+            res = res if isinstance(res, dict) else {}
+            ck = res.get("cookies") or []
+            if not res.get("ok") or not ck:
+                msg = str(res.get("error") or "没有抓到登录 Cookie，请重试")
+                state = "idle" if "关闭" in msg else "error"
+                _LOGIN.update(state=state, message=msg)
+                _LOGIN.pop("browser", None)
                 return
             core.save_cookies(ck)          # 合并写入，不覆盖其它站点
             _LOGIN.update(state="ok", message=f"{label}：已保存 {len(ck)} 个 Cookie")
