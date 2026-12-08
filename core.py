@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.7"
+VERSION = "5.1.0"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -362,7 +362,11 @@ DEFAULT_CONFIG = {
     "parse_cache_ttl": 600,
     # 自更新加速：留空则自动依次尝试公共镜像
     "update_mirror": "",
+    # 解析后自动选档：best=最高画质 / 1080 / 720 / 480 / 360 / off=不自动（手动选）
+    "auto_quality": "best",
 }
+
+AUTO_QUALITY_MODES = ("best", "1080", "720", "480", "360", "off")
 
 
 def load_config() -> dict:
@@ -404,6 +408,8 @@ def load_config() -> dict:
     if str(cfg.get("aria2_min_split") or "") not in ("1M", "4M", "8M", "16M"):
         cfg["aria2_min_split"] = "1M"
     cfg["aria2_extra"] = str(cfg.get("aria2_extra") or "")[:200]
+    if str(cfg.get("auto_quality") or "best") not in AUTO_QUALITY_MODES:
+        cfg["auto_quality"] = "best"
     if cfg.get("theme") not in ("dark", "light", "auto"):
         cfg["theme"] = "dark"
     for k, v in (("max_retries", 4), ("request_timeout", 30), ("priority_boost", 50),
@@ -464,6 +470,8 @@ def public_config(cfg: dict | None = None) -> dict:
         "aria2_speed": cfg["aria2_speed"], "aria2_extra": cfg["aria2_extra"],
         "autothrottle": cfg["autothrottle"], "max_retries": cfg["max_retries"],
         "request_timeout": cfg["request_timeout"],
+        "auto_quality": cfg["auto_quality"],
+        "update_mirror": cfg.get("update_mirror", ""),
         "domain_limits": dict(cfg["domain_limits"]),
         "domain_delay": dict(cfg["domain_delay"]),
         "priority_boost": cfg["priority_boost"],
