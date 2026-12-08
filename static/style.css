@@ -223,6 +223,11 @@ html[data-theme="light"] .aurora i { opacity: .3; }
   background: rgba(139,92,246,.12); border-radius: 20px; padding: 1px 7px;
   white-space: nowrap; align-self: flex-start;
 }
+.parse-note {
+  margin-top: 5px; font-size: 11.5px; color: #d97706; line-height: 1.45;
+  background: rgba(245,158,11,.10); border: 1px solid rgba(245,158,11,.28);
+  border-radius: 8px; padding: 4px 8px;
+}
 .errors { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
 .error-item { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--err); background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.25); border-radius: 10px; padding: 8px 11px; }
 .error-item .ic { margin-top: 2px; }
