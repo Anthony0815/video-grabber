@@ -198,7 +198,7 @@ def _info_from_detail(detail: dict, url: str) -> dict:
 
 
 def _capture_bodies(url: str, timeout: float, headless: bool) -> list[dict]:
-    b = browser.Browser(str(core.PROFILE_DIR), str(core.PORT_FILE), headless=headless, log=core.log)
+    b = browser.Browser(str(core.BOT_PROFILE_DIR), str(core.BOT_PORT_FILE), headless=headless, log=core.log)
     try:
         return b.open_with_capture(url, "/aweme/v1/web/aweme/detail", timeout=timeout,
                                    warmup_wait=1.2)
