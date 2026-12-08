@@ -126,6 +126,9 @@ def api_config_post():
               "auto_parse", "clipboard_watch", "autothrottle"):
         if k in data:
             cfg[k] = bool(data[k])
+    if "auto_quality" in data:
+        v = str(data["auto_quality"] or "best")
+        cfg["auto_quality"] = v if v in core.AUTO_QUALITY_MODES else "best"
     for k, v in (data.get("domain_limits") or {}).items():
         try:
             cfg["domain_limits"][str(k)] = int(v)
