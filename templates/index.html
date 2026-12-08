@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>视频下载器 · v{{ version }}</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v={{ version }}">
 </head>
 <body>
   <div class="aurora" aria-hidden="true"><i class="a1"></i><i class="a2"></i><i class="a3"></i></div>
@@ -151,6 +151,18 @@
     </div>
 
     <aside class="side-col">
+      <section class="panel settings login-panel" id="loginPanel">
+        <div class="panel-head"><h2><span data-icon="log-in"></span> 账号登录</h2><span class="tag">高音质 / 高码率</span></div>
+        <div class="login-grid login-row">
+          <button class="btn ghost small" id="loginDouyinBtn" type="button"><span data-icon="music"></span> 抖音</button>
+          <button class="btn ghost small" id="loginNeteaseBtn" type="button"><span data-icon="music"></span> 网易云</button>
+          <button class="btn ghost small" id="loginQQMusicBtn" type="button"><span data-icon="music"></span> QQ 音乐</button>
+          <button class="btn ghost small" id="loginBiliBtn" type="button"><span data-icon="play"></span> B站</button>
+        </div>
+        <p class="login-status" id="loginStatus">未登录：VIP 曲目只能下试听片段，B站高码率与抖音清晰度也受限。</p>
+        <button class="btn ghost small block" id="loginCancelBtn" type="button" hidden>取消登录</button>
+        <p class="note">点站点按钮弹出独立登录窗口（不动你自己的浏览器），扫码或登录后自动写入 cookies.txt，各站点互不覆盖。</p>
+      </section>
       <section class="panel settings">
         <div class="panel-head"><h2><span data-icon="settings-2"></span> 下载设置</h2></div>
         <label class="field"><span>保存目录</span>
@@ -224,15 +236,6 @@
           <option value="chrome">Google Chrome</option><option value="firefox">Firefox</option><option value="brave">Brave</option></select></label>
         <label class="field"><span>cookies.txt 路径（优先）</span>
           <input id="cookiesFile" type="text" spellcheck="false" placeholder="C:\Users\你\Desktop\cookies.txt"></label>
-        <button class="btn primary block" id="loginDouyinBtn" type="button"><span data-icon="log-in"></span> 登录抖音，自动填 Cookie</button>
-        <div class="login-row">
-          <button class="btn ghost small" id="loginNeteaseBtn" type="button">登录网易云</button>
-          <button class="btn ghost small" id="loginQQMusicBtn" type="button">登录 QQ 音乐</button>
-          <button class="btn ghost small" id="loginBiliBtn" type="button">登录 B站</button>
-          <button class="btn ghost small" id="loginCancelBtn" type="button" hidden>取消登录</button>
-        </div>
-        <p class="login-status" id="loginStatus"></p>
-        <p class="note">弹出登录窗口，扫码/登录后自动合并导出 cookies.txt（各站点互不覆盖）。音乐单曲、B站高码率、抖音清晰度都靠它解锁。</p>
         <button class="btn ghost block" id="saveCookieBtn" type="button">保存 Cookie 设置</button>
       </section>
 
@@ -276,7 +279,7 @@
     </div>
   </div>
 
-  <script src="/static/icons.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/icons.js?v={{ version }}"></script>
+  <script src="/static/app.js?v={{ version }}"></script>
 </body>
 </html>
