@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.1.2"
+VERSION = "5.1.3"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -649,7 +649,7 @@ MUSIC_HOSTS = (
     "kugou.com", "kuwo.cn", "music.migu.cn", "5sing.kugou.com",
 )
 # 音频任务的 quality 值（与视频的 best/720/480 区分开）
-MUSIC_FORMATS = ("mp3", "m4a", "copy")
+MUSIC_FORMATS = ("mp3", "m4a", "copy", "flac")
 MUSIC_TMPL = "%(artist,creator,uploader,channel|未知艺术家)s - %(title).120B"
 
 
@@ -670,18 +670,57 @@ def music_qualities(info: dict) -> list[dict]:
     def est(kbps: int) -> int:
         return int(kbps * 1000 / 8 * duration) if duration else 0
 
-    out = [{
+    lossless = bool(src) and (src_abr >= 900 or str(src.get("acodec") or "").lower() in ("flac", "alac", "ape"))
+    out = []
+    if lossless:
+        out.append({
+            "value": "flac", "label": "无损 FLAC", "desc": f"源 {int(src_abr or 0)} kbps 无损 · 体积最大",
+            "size": src_size,
+        })
+    out += [{
         "value": "mp3", "label": "MP3 320k", "desc": "兼容性最好 · 车机/手机都能放",
         "size": est(320) or src_size,
     }, {
         "value": "m4a", "label": "M4A 256k", "desc": "AAC · 苹果设备友好",
         "size": est(256) or src_size,
     }, {
-        "value": "copy", "label": "原始音质", "desc": (f"{int(src_abr)} kbps 不转码" if src_abr else "不转码"),
+        "value": "copy", "label": "最高可用音质（不转码）", "desc": (f"源 {int(src_abr)} kbps 直接保存" if src_abr else "不转码"),
         "size": src_size,
     }]
+    if not lossless:
+        out.append({
+            "value": "flac", "label": "无损 FLAC", "desc": "需要会员音源；无会员只会拿到试听片段",
+            "size": est(900),
+        })
     return out
 
+
+
+def probe_duration(path: str) -> float:
+    """用 ffmpeg -i 的输出读时长（秒），不依赖 ffprobe。"""
+    ff = ffmpeg_path()
+    if not ff or not path or not os.path.exists(path):
+        return 0.0
+    try:
+        p = subprocess.run([ff, "-hide_banner", "-i", path], capture_output=True,
+                           text=True, errors="ignore", timeout=20)
+        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", p.stderr or "")
+        if not m:
+            return 0.0
+        h, mi, s = m.groups()
+        return int(h) * 3600 + int(mi) * 60 + float(s)
+    except Exception:
+        return 0.0
+
+
+def audio_is_trial(path: str, expected: float) -> bool:
+    """实际时长明显短于歌曲时长 → 平台只给了试听片段。"""
+    if not expected or expected < 30:
+        return False
+    got = probe_duration(path)
+    if not got:
+        return False
+    return got < expected * 0.85
 
 def music_opts(cfg: dict | None = None, quality: str = "mp3") -> dict:
     """音频任务专用的 yt-dlp 参数：只取音轨，转码 + 写标签 + 嵌封面。"""
@@ -702,7 +741,7 @@ def music_opts(cfg: dict | None = None, quality: str = "mp3") -> dict:
     else:
         opts["postprocessors"] = [
             {"key": "FFmpegExtractAudio", "preferredcodec": q,
-             "preferredquality": "320" if q == "mp3" else "256"},
+             "preferredquality": {"mp3": "320", "m4a": "256", "flac": "0"}.get(q, "256")},
             {"key": "FFmpegMetadata", "add_metadata": True},
         ]
         if ffprobe_path():
