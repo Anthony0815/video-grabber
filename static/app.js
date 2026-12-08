@@ -1069,6 +1069,8 @@ function openLoginPanel() {
   }
   const st = $('#loginStatus');
   if (st) st.textContent = '选一个站点登录，登录成功后自动写入 cookies.txt';
+  const panel = document.getElementById('loginPanel');
+  if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 // ---------------------------------------------------------------- 登录
