@@ -1,4 +1,4 @@
-﻿"""核心：路径 / 配置 / 日志 / yt-dlp 选项 / 解析 / 自检 / 平台补丁。
+"""核心：路径 / 配置 / 日志 / yt-dlp 选项 / 解析 / 自检 / 平台补丁。
 
 v5.0 起，任务队列与持久化交给 crawler 包（SQLite frontier），本模块只负责
 “单条 URL 怎么解析、单个任务怎么下载”的知识层。
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.1.0"
+VERSION = "5.1.1"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -758,7 +758,36 @@ def embed_cover(audio_path: str, thumb_url: str) -> bool:
                 pass
 
 
-def base_opts(cfg: dict | None = None) -> dict:
+DOMESTIC_HOSTS = (
+    "music.163.com", "126.net", "163.com", "y.qq.com", "qq.com", "qqmusic.qq.com",
+    "kugou.com", "kuwo.cn", "migu.cn", "5sing.kugou.com",
+    "bilibili.com", "bilivideo.com", "hdslb.com", "biliapi.net",
+    "douyin.com", "douyinpic.com", "douyinvod.com", "zjcdn.com", "ixigua.com",
+    "kuaishou.com", "xiaohongshu.com", "weibo.com", "weibo.cn",
+)
+
+
+def is_domestic(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlparse(str(url or "")).hostname or "").lower()
+    except Exception:
+        return False
+    if not host:
+        return False
+    return any(host == h or host.endswith("." + h) for h in DOMESTIC_HOSTS)
+
+
+def proxy_for(cfg: dict, url: str = "") -> str:
+    """国内站点直连，避免代理软件没开就把 B站/网易云一起拖死。"""
+    p = str(cfg.get("proxy") or "").strip()
+    if not p:
+        return ""
+    if url and is_domestic(url):
+        return ""
+    return p
+
+
+def base_opts(cfg: dict | None = None, url: str = "") -> dict:
     cfg = cfg or load_config()
     opts: dict = {
         "quiet": True,
@@ -776,8 +805,9 @@ def base_opts(cfg: dict | None = None) -> dict:
         "postprocessor_hooks": [],
         "outtmpl": {"default": os.path.join(cfg["download_dir"], "%(title).180B [%(id)s].%(ext)s")},
     }
-    if cfg.get("proxy"):
-        opts["proxy"] = cfg["proxy"]
+    proxy = proxy_for(cfg, url)
+    if proxy:
+        opts["proxy"] = proxy
     ff = ffmpeg_path()
     if ff:
         opts["ffmpeg_location"] = os.path.dirname(ff)
@@ -959,7 +989,7 @@ def _playlist_title(info: dict) -> str:
     return ""
 
 
-def _item(info: dict, url: str, prefer_h264: bool = True, playlist: str = "") -> dict:
+def _item(info: dict, url: str, prefer_h264: bool = True, playlist: str = "", cfg: dict | None = None) -> dict:
     if not info:
         raise ValueError("没有解析到视频信息")
     title = (info.get("title") or info.get("id") or url or "").strip()
@@ -980,8 +1010,24 @@ def _item(info: dict, url: str, prefer_h264: bool = True, playlist: str = "") ->
             "artist": (info.get("artist") or info.get("creator") or info.get("uploader")
                        or info.get("uploader_id") or ""),
             "album": info.get("album") or "",
+            "note": music_note(info.get("webpage_url") or url, cfg),
         },
     }
+
+
+def music_note(url: str, cfg: dict | None = None) -> str:
+    """音乐站没登录 cookie 时提示「只能下试听片段」。"""
+    if not is_music_url(url):
+        return ""
+    cfg = cfg or {}
+    if _cookie_file(cfg) or cfg.get("cookies_browser"):
+        return ""
+    low = (url or "").lower()
+    if "163.com" in low or "126.net" in low:
+        return "未登录网易云：VIP 曲目只会下到试听片段，完整版请点「登录网易云」"
+    if "qq.com" in low:
+        return "QQ 音乐单曲页需要登录，未登录可能只有片段或直接失败"
+    return ""
 
 
 # --------------------------------------------------------------------------- 平台补丁
@@ -1163,11 +1209,11 @@ def parse_one(url: str, cfg: dict | None = None, *, allow_playlist: bool = True)
     if site == "douyin":
         import douyin
         info = douyin.resolve(url, cfg)
-        item = _item(info, url, cfg.get("prefer_h264", True))
+        item = _item(info, url, cfg.get("prefer_h264", True), cfg=cfg)
         _PARSE_CACHE[url] = (time.time(), item)
         return item
 
-    opts = dict(base_opts(cfg))
+    opts = dict(base_opts(cfg, url))
     opts.update({"skip_download": True, "extract_flat": False})
     if not allow_playlist:
         opts["noplaylist"] = True
@@ -1185,7 +1231,7 @@ def parse_one(url: str, cfg: dict | None = None, *, allow_playlist: bool = True)
             try:
                 if not e.get("url"):
                     continue
-                items.append(_item(e, e.get("url") or url, cfg.get("prefer_h264", True),
+                items.append(_item(e, e.get("url") or url, cfg.get("prefer_h264", True), cfg=cfg,
                                    playlist=info.get("title") or ""))
             except Exception:
                 continue
@@ -1212,7 +1258,7 @@ def parse_one(url: str, cfg: dict | None = None, *, allow_playlist: bool = True)
         _PARSE_CACHE[url] = (time.time(), item)
         return item
 
-    item = _item(info, url, cfg.get("prefer_h264", True))
+    item = _item(info, url, cfg.get("prefer_h264", True), cfg=cfg)
     _PARSE_CACHE[url] = (time.time(), item)
     return item
 
@@ -1252,12 +1298,20 @@ def parse_text(text: str, cfg: dict | None = None) -> dict:
             msg = re.sub(r"^ERROR:\s*", "", msg)
             low = msg.lower()
             hint = ""
-            if "registered users" in low or ("login" in low and "cookie" in low):
+            pxy = str(cfg.get("proxy") or "")
+            if ("proxyerror" in low or "cannot connect to proxy" in low or "tunnel connection failed" in low
+                    or (pxy and any(k in msg for k in ("10061", "拒绝", "refused", "TransportError",
+                                                       "Unable to download API page", "代理")))):
+                hint = (f"【代理连不上：{pxy or '设置的代理'} 没在运行。去「下载设置 → 代理」清空，"
+                        f"或先启动代理软件再试】 ")
+            elif "registered users" in low or ("login" in low and "cookie" in low):
                 hint = "【需要登录：右侧 Cookie 设置 → 登录后重试】 "
             elif "geo restriction" in low or "available in china" in low:
                 hint = "【该曲目有地区/版权限制，换曲目或配代理】 "
             elif "no media links" in low:
                 hint = "【没有可用音源，可能是版权限制】 "
+            elif "timed out" in low or "timeout" in low:
+                hint = "【连接超时：网络或代理不稳定，重试或清空代理】 "
             msg = hint + msg
             errors.append({"url": u, "message": msg[:300]})
             log(f"解析失败 {u} → {msg[:200]}")
