@@ -1,4 +1,4 @@
-"""核心：路径 / 配置 / 日志 / yt-dlp 选项 / 解析 / 自检 / 平台补丁。
+﻿"""核心：路径 / 配置 / 日志 / yt-dlp 选项 / 解析 / 自检 / 平台补丁。
 
 v5.0 起，任务队列与持久化交给 crawler 包（SQLite frontier），本模块只负责
 “单条 URL 怎么解析、单个任务怎么下载”的知识层。
@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.0.6"
+VERSION = "5.0.7"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -492,6 +492,19 @@ def ffmpeg_path() -> str:
     return found or ""
 
 
+def ffprobe_path() -> str:
+    """ffprobe 与 ffmpeg 成对使用；缺 ffprobe 时封面嵌入会失败，需降级。"""
+    env = os.environ.get("VG_FFPROBE")
+    if env and os.path.exists(env):
+        return env
+    for p in (resource_dir() / "bin" / "ffprobe.exe", bin_dir() / "ffprobe.exe",
+              APP_DIR / "ffprobe.exe", APP_DIR / "bin" / "ffprobe"):
+        if p.exists():
+            return str(p)
+    found = shutil.which("ffprobe")
+    return found or ""
+
+
 def aria2_path(cfg: dict | None = None) -> str:
     cfg = cfg or load_config()
     p = cfg.get("aria2_path") or ""
@@ -621,6 +634,122 @@ def format_selector(quality: str, prefer_h264: bool = True) -> str:
     return f"bv*[height={h}]+ba/bv*[height<={h}]+ba/b[height<={h}]"
 
 
+# --------------------------------------------------------------------------- 音乐
+# 音乐站点：网易云 / QQ音乐 / 酷狗 / 酷我 / 咪咕，yt-dlp 原生支持前两个，其余走通用兜底
+MUSIC_HOSTS = (
+    "music.163.com", "y.qq.com", "i.y.qq.com", "music.qq.com",
+    "kugou.com", "kuwo.cn", "music.migu.cn", "5sing.kugou.com",
+)
+# 音频任务的 quality 值（与视频的 best/720/480 区分开）
+MUSIC_FORMATS = ("mp3", "m4a", "copy")
+MUSIC_TMPL = "%(artist,creator,uploader,channel|未知艺术家)s - %(title).120B"
+
+
+def is_music_url(url: str) -> bool:
+    h = _url_host(url)
+    return bool(h) and any(h == x or h.endswith("." + x) for x in MUSIC_HOSTS)
+
+
+def music_qualities(info: dict) -> list[dict]:
+    """音乐不做「清晰度」，做「格式 + 码率」，体积按码率 × 时长估。"""
+    formats = [f for f in (info.get("formats") or []) if isinstance(f, dict)]
+    audio = [f for f in formats if (f.get("acodec") or "none") != "none"]
+    duration = float(info.get("duration") or 0)
+    src = max(audio, key=lambda f: float(f.get("abr") or f.get("tbr") or 0)) if audio else {}
+    src_abr = float(src.get("abr") or src.get("tbr") or 0)
+    src_size = _fmt_size(src, duration) if src else 0
+
+    def est(kbps: int) -> int:
+        return int(kbps * 1000 / 8 * duration) if duration else 0
+
+    out = [{
+        "value": "mp3", "label": "MP3 320k", "desc": "兼容性最好 · 车机/手机都能放",
+        "size": est(320) or src_size,
+    }, {
+        "value": "m4a", "label": "M4A 256k", "desc": "AAC · 苹果设备友好",
+        "size": est(256) or src_size,
+    }, {
+        "value": "copy", "label": "原始音质", "desc": (f"{int(src_abr)} kbps 不转码" if src_abr else "不转码"),
+        "size": src_size,
+    }]
+    return out
+
+
+def music_opts(cfg: dict | None = None, quality: str = "mp3") -> dict:
+    """音频任务专用的 yt-dlp 参数：只取音轨，转码 + 写标签 + 嵌封面。"""
+    cfg = cfg or load_config()
+    q = str(quality or "mp3").lower()
+    opts: dict = {
+        "format": "bestaudio/best",
+        "outtmpl": {"default": os.path.join(cfg["download_dir"], MUSIC_TMPL + ".%(ext)s")},
+        "writethumbnail": True,
+        "postprocessors": [],
+    }
+    if q == "copy":
+        opts["postprocessors"] = [
+            {"key": "FFmpegMetadata", "add_metadata": True},
+        ]
+        if ffprobe_path():
+            opts["postprocessors"].append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
+    else:
+        opts["postprocessors"] = [
+            {"key": "FFmpegExtractAudio", "preferredcodec": q,
+             "preferredquality": "320" if q == "mp3" else "256"},
+            {"key": "FFmpegMetadata", "add_metadata": True},
+        ]
+        if ffprobe_path():
+            opts["postprocessors"].append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
+        else:
+            opts["writethumbnail"] = False
+    ff = ffmpeg_path()
+    if ff:
+        opts["ffmpeg_location"] = os.path.dirname(ff)
+    if cfg.get("proxy"):
+        opts["proxy"] = cfg["proxy"]
+    cookie_file = _cookie_file(cfg)
+    if cookie_file:
+        opts["cookiefile"] = cookie_file
+    elif cfg.get("cookies_browser"):
+        opts["cookiesfrombrowser"] = (str(cfg["cookies_browser"]).lower(), None, None, None)
+    return opts
+
+
+def embed_cover(audio_path: str, thumb_url: str) -> bool:
+    """用 ffmpeg 把封面写进 mp3/m4a（不依赖 ffprobe）。"""
+    ff = ffmpeg_path()
+    if not ff or not audio_path or not os.path.exists(audio_path):
+        return False
+    data, _ct = fetch_thumb(thumb_url)
+    if not data:
+        return False
+    src = Path(audio_path)
+    tmp_img = src.with_name(src.stem + ".cover.jpg")
+    tmp_out = src.with_name(src.stem + ".cover_tmp" + src.suffix)
+    tmp_img.write_bytes(data)
+    args = [ff, "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(src), "-i", str(tmp_img),
+            "-map", "0:a", "-map", "1:v", "-c:a", "copy", "-c:v", "mjpeg",
+            "-disposition:v", "attached_pic"]
+    if src.suffix.lower() == ".mp3":
+        args += ["-id3v2_version", "3"]
+    args.append(str(tmp_out))
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=180,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0 or not tmp_out.exists():
+            log(f"封面嵌入失败：{r.stderr[:200]!r}")
+            return False
+        os.replace(str(tmp_out), audio_path)
+        return True
+    finally:
+        for p in (tmp_img, tmp_out):
+            try:
+                if p.exists():
+                    p.unlink()
+            except Exception:
+                pass
+
+
 def base_opts(cfg: dict | None = None) -> dict:
     cfg = cfg or load_config()
     opts: dict = {
@@ -667,8 +796,26 @@ def base_opts(cfg: dict | None = None) -> dict:
     return opts
 
 
-def save_cookies(cookies: list[dict]) -> str:
-    """把 CDP 的 cookie 列表写成 Netscape cookies.txt，并写进配置。"""
+def save_cookies(cookies: list[dict], merge: bool = True) -> str:
+    """把 CDP 的 cookie 列表写成 Netscape cookies.txt，并写进配置。
+
+    merge=True 时保留文件里其它站点的 cookie（B站登录不会被抖音/QQ音乐登录覆盖）。
+    """
+    old: list[str] = []
+    if merge and COOKIE_PATH.exists():
+        try:
+            for line in COOKIE_PATH.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not line.strip() or line.startswith("#"):
+                    continue
+                parts = line.split("\t")
+                if len(parts) >= 7:
+                    old.append(line)
+        except Exception:
+            old = []
+    fresh: dict[tuple[str, str], str] = {}
+    for line in old:
+        parts = line.split("\t")
+        fresh[(parts[0], parts[5])] = line
     lines = ["# Netscape HTTP Cookie File", "# generated by VideoGrabber", ""]
     n = 0
     for c in cookies or []:
@@ -747,7 +894,9 @@ def _fmt_size(fmt: dict, duration: float) -> int:
     return 0
 
 
-def _quality_options(info: dict, prefer_h264: bool = True) -> list[dict]:
+def _quality_options(info: dict, prefer_h264: bool = True, music: bool = False) -> list[dict]:
+    if music:
+        return music_qualities(info)
     formats = [f for f in (info.get("formats") or []) if isinstance(f, dict)]
     video = [f for f in formats if f.get("height") and (f.get("vcodec") or "none") != "none"]
     duration = float(info.get("duration") or 0)
@@ -806,6 +955,8 @@ def _item(info: dict, url: str, prefer_h264: bool = True, playlist: str = "") ->
     if not info:
         raise ValueError("没有解析到视频信息")
     title = (info.get("title") or info.get("id") or url or "").strip()
+    ext_key = str(info.get("extractor_key") or info.get("extractor") or "").lower()
+    music = is_music_url(info.get("webpage_url") or url) or ("netease" in ext_key) or ("qqmusic" in ext_key)
     return {
         "url": info.get("webpage_url") or info.get("url") or url,
         "data": {
@@ -815,8 +966,12 @@ def _item(info: dict, url: str, prefer_h264: bool = True, playlist: str = "") ->
             "duration": info.get("duration") or 0,
             "uploader": info.get("uploader") or info.get("channel") or info.get("creator") or "",
             "playlist": playlist or _playlist_title(info),
-            "qualities": _quality_options(info, prefer_h264),
+            "qualities": _quality_options(info, prefer_h264, music),
             "id": info.get("id") or "",
+            "kind": "music" if music else "video",
+            "artist": (info.get("artist") or info.get("creator") or info.get("uploader")
+                       or info.get("uploader_id") or ""),
+            "album": info.get("album") or "",
         },
     }
 
@@ -969,7 +1124,9 @@ def ensure_bilibili_patch() -> bool:
 # --------------------------------------------------------------------------- 解析
 _PLAYLIST_HINTS = ("/list/", "list=", "favlist", "medialist", "playdetail", "collectiondetail",
                    "seriesdetail", "/lists", "sid=", "space.bilibili.com", "/channel/", "/@",
-                   "/user/", "/playlist", "playlist?list=")
+                   "/user/", "/playlist", "playlist?list=",
+                   # 音乐站点的歌单/榜单/专辑
+                   "/toplist/", "albumdetail", "/songlist", "djradio", "/singer/", "/album/")
 
 
 def _is_playlist_url(u: str) -> bool:
@@ -1085,6 +1242,15 @@ def parse_text(text: str, cfg: dict | None = None) -> dict:
         except Exception as e:
             msg = str(e)
             msg = re.sub(r"^ERROR:\s*", "", msg)
+            low = msg.lower()
+            hint = ""
+            if "registered users" in low or ("login" in low and "cookie" in low):
+                hint = "【需要登录：右侧 Cookie 设置 → 登录后重试】 "
+            elif "geo restriction" in low or "available in china" in low:
+                hint = "【该曲目有地区/版权限制，换曲目或配代理】 "
+            elif "no media links" in low:
+                hint = "【没有可用音源，可能是版权限制】 "
+            msg = hint + msg
             errors.append({"url": u, "message": msg[:300]})
             log(f"解析失败 {u} → {msg[:200]}")
     # 去掉合集占位条目（entries 已展开）
