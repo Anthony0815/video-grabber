@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.1.5"
+VERSION = "5.1.6"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -1066,9 +1066,9 @@ def music_note(url: str, cfg: dict | None = None) -> str:
         return ""
     low = (url or "").lower()
     if "163.com" in low or "126.net" in low:
-        return "未登录网易云：VIP 曲目只会下到试听片段，完整版请点「登录网易云」"
+        return "未登录网易云：VIP 曲目只能下到试听片段"
     if "qq.com" in low:
-        return "QQ 音乐单曲页需要登录，未登录可能只有片段或直接失败"
+        return "QQ 音乐未登录：VIP 曲目可能只有片段"
     return ""
 
 
