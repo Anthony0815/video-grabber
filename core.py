@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.1.6"
+VERSION = "5.1.8"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
