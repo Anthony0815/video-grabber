@@ -397,6 +397,16 @@ class Engine:
         opts["noplaylist"] = True
         opts["progress_hooks"] = [self._hook(task["id"], site)]
         opts["postprocessor_hooks"] = [self._pp_hook(task["id"])]
+        music = str(quality or "").lower() in core.MUSIC_FORMATS
+        if music:
+            # 音频：只取音轨 → 转码 mp3/m4a（或原始）→ 写标签 + 嵌封面
+            opts.update(core.music_opts(cfg, quality))
+            # 音频体积小，交给 yt-dlp 自己报进度，不走 aria2（外部下载器没有进度回调）
+            opts.pop("external_downloader", None)
+            opts.pop("external_downloader_args", None)
+            opts["progress_hooks"] = [self._hook(task["id"], site)]
+            opts["postprocessor_hooks"] = [self._pp_hook(task["id"])]
+            opts["noplaylist"] = True
         if site == "bilibili":
             core.ensure_bilibili_patch()
 
@@ -438,6 +448,15 @@ class Engine:
                 watcher.join(timeout=1.5)
         if not path or not os.path.exists(path):
             raise FileNotFoundError("下载完成但未找到输出文件")
+        if music:
+            # 没有 ffprobe 时 yt-dlp 嵌不了封面，自己用 ffmpeg 补一张
+            try:
+                if not core.ffprobe_path():
+                    thumb = task.get("thumbnail") or result.get("thumbnail") or ""
+                    if thumb:
+                        core.embed_cover(path, thumb)
+            except Exception as e:
+                core.log(f"封面嵌入失败（忽略）：{e}")
         return path, result
 
     def _watch_parts(self, task_id: str, download_dir: str, qtag: str,
