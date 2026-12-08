@@ -37,7 +37,7 @@
   <main class="layout">
     <div class="main-col">
       <section class="hero">
-        <div class="hero-badge"><span data-icon="sparkles"></span> 抖音 · B站 · 快手 · 小红书 · YouTube 等 1000+ 站点 · 支持合集</div>
+        <div class="hero-badge"><span data-icon="sparkles"></span> 抖音 · B站 · 快手 · 小红书 · YouTube · 网易云音乐 · QQ音乐 等 1000+ 站点</div>
         <h1>粘贴链接，<span class="grad">一键保存视频</span></h1>
         <p class="sub">自动识别分享文案、拖入 txt、整页合集批量抓取。全部在本机完成，不上传任何数据。</p>
 
@@ -214,8 +214,13 @@
         <label class="field"><span>cookies.txt 路径（优先）</span>
           <input id="cookiesFile" type="text" spellcheck="false" placeholder="C:\Users\你\Desktop\cookies.txt"></label>
         <button class="btn primary block" id="loginDouyinBtn" type="button"><span data-icon="log-in"></span> 登录抖音，自动填 Cookie</button>
+        <div class="login-row">
+          <button class="btn ghost small" id="loginNeteaseBtn" type="button">登录网易云</button>
+          <button class="btn ghost small" id="loginQQMusicBtn" type="button">登录 QQ 音乐</button>
+          <button class="btn ghost small" id="loginBiliBtn" type="button">登录 B站</button>
+        </div>
         <p class="login-status" id="loginStatus"></p>
-        <p class="note">弹出抖音登录窗口，扫码后自动导出 cookies.txt。不用装扩展，登录状态会记住。</p>
+        <p class="note">弹出登录窗口，扫码/登录后自动合并导出 cookies.txt（各站点互不覆盖）。音乐单曲、B站高码率、抖音清晰度都靠它解锁。</p>
         <button class="btn ghost block" id="saveCookieBtn" type="button">保存 Cookie 设置</button>
       </section>
 
