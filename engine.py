@@ -70,6 +70,8 @@ class Engine:
         self._flusher.start()
         self._watchdog = threading.Thread(target=self._watch_loop, name="vg-watch", daemon=True)
         self._watchdog.start()
+        self._heartbeat = threading.Thread(target=self._heartbeat_loop, name="vg-beat", daemon=True)
+        self._heartbeat.start()
         core.log(f"引擎启动：{len(self._workers)} 个 worker")
 
     def _spawn_workers(self, n: int) -> None:
@@ -190,8 +192,10 @@ class Engine:
             lv = live.get(r["id"])
             if lv and r["status"] in ("downloading", "processing", "canceling"):
                 for k, v in lv.items():
-                    if v is not None:
+                    if v is not None and k != "t0":
                         r[k] = v
+            if r["status"] == "downloading" and not r.get("progress") and not r.get("phase"):
+                r["phase"] = "解析中"
         return rows
 
     def counts(self) -> dict[str, int]:
@@ -285,16 +289,36 @@ class Engine:
             except Exception:
                 pass
 
+    def _heartbeat_loop(self) -> None:
+        """解析阶段拿不到进度回调，用「已用秒数」证明任务还活着，别像卡死。"""
+        while not self._stop.is_set():
+            time.sleep(1.5)
+            now = time.time()
+            try:
+                with self._lock:
+                    for lv in self._live.values():
+                        base = (lv.get("phase") or "").split(" ")[0]
+                        if not base or (lv.get("progress") or 0) > 0:
+                            continue
+                        el = int(now - (lv.get("t0") or now))
+                        if el < 3:
+                            continue
+                        slow = el >= 20 and base in ("解析中", "抓取中")
+                        lv["phase"] = f"{base} {el}s（较慢）" if slow else f"{base} {el}s"
+            except Exception:
+                pass
+
     # ------------------------------------------------------------------ 下载
     def _run_task(self, task: dict) -> None:
         tid = task["id"]
         site = task.get("site") or classify_site(task.get("url") or "")
         url = task["url"]
         quality = task.get("quality") or "best"
-        self.store.update_task(tid, status="downloading", phase="准备中", error=None, speed=0, eta=0)
+        self.store.update_task(tid, status="downloading", phase="解析中", error=None, speed=0, eta=0)
         with self._lock:
             self._live[tid] = {"progress": 0, "total": 0, "downloaded": 0, "speed": 0,
-                               "eta": 0, "filesize": 0, "phase": "准备中"}
+                               "eta": 0, "filesize": 0, "phase": "解析中",
+                               "t0": time.time()}
         self.throttle.acquire(site)
         started = time.time()
         ok = False
@@ -364,6 +388,7 @@ class Engine:
             if self.retry.is_retryable(msg) and attempt < self.retry.max_attempts:
                 delay = self.retry.backoff(attempt)
                 self.store.defer_task(tid, time.time() + delay, error=msg[:500])
+                self.store.update_task(tid, phase=f"重试 {attempt + 1}/{self.retry.max_attempts}")
                 self.stats.record_retry(site, attempt, msg)
             else:
                 self.store.update_task(tid, status="error", error=msg[:800], phase=None,
@@ -426,6 +451,11 @@ class Engine:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 if site == "douyin":
                     import douyin
+                    self.store.update_task(task["id"], phase="抓取中")
+                    with self._lock:
+                        lv = self._live.get(task["id"])
+                        if lv is not None:
+                            lv["phase"] = "抓取中"
                     info = douyin.resolve(url, cfg)
                     self.store.update_task(task["id"], phase="抓取中",
                                            thumbnail=task.get("thumbnail") or info.get("thumbnail"),
