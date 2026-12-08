@@ -379,7 +379,18 @@
     if (d.note) {
       const note = document.createElement('div');
       note.className = 'parse-note';
-      note.textContent = d.note;
+      const txt = document.createElement('span');
+      txt.textContent = d.note;
+      note.appendChild(txt);
+      const site = siteLoginFor(it.url || '');
+      if (site) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn ghost small note-login';
+        b.textContent = '去登录' + (LOGIN_LABEL[site] || '');
+        b.onclick = (e) => { e.stopPropagation(); startLogin(site); };
+        note.appendChild(b);
+      }
       main.appendChild(note);
     }
 
@@ -1038,7 +1049,29 @@
     } catch (e) { toast('打开失败：' + e.message, 'err'); }
   }
 
-  // ---------------------------------------------------------------- 登录
+  
+// ---------------------------------------------------------------- 登录入口
+function siteLoginFor(url) {
+  const u = String(url || '').toLowerCase();
+  if (u.includes('music.163.com') || u.includes('163cn.tv') || u.includes('126.net')) return 'netease';
+  if (u.includes('y.qq.com') || u.includes('qq.com')) return 'qqmusic';
+  if (u.includes('bilibili.com') || u.includes('b23.tv')) return 'bilibili';
+  if (u.includes('douyin.com') || u.includes('iesdouyin.com')) return 'douyin';
+  return '';
+}
+
+function openLoginPanel() {
+  const row = document.querySelector('.login-row');
+  if (row) {
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    row.classList.add('flash');
+    setTimeout(() => row.classList.remove('flash'), 1800);
+  }
+  const st = $('#loginStatus');
+  if (st) st.textContent = '选一个站点登录，登录成功后自动写入 cookies.txt';
+}
+
+// ---------------------------------------------------------------- 登录
   let loginTimer = null;
   const LOGIN_LABEL = { douyin: '抖音', netease: '网易云', qqmusic: 'QQ音乐', bilibili: 'B站' };
   async function startLogin(site) {
@@ -1048,9 +1081,11 @@
       .map((s) => $(s)).filter(Boolean);
     btns.forEach((b) => { b.disabled = true; });
     const st = $('#loginStatus');
-    st.textContent = '正在打开' + label + '登录窗口…';
+    st.textContent = '正在打开' + label + '登录窗口，扫码后自动保存…';
     try {
       await api('/api/login/' + site, { method: 'POST' });
+    const cancelBtn = $('#loginCancelBtn');
+    if (cancelBtn) cancelBtn.hidden = false;
       if (loginTimer) clearInterval(loginTimer);
       loginTimer = setInterval(async () => {
         try {
@@ -1058,11 +1093,13 @@
           st.textContent = d.message || d.state;
           if (d.state === 'ok') {
             clearInterval(loginTimer); loginTimer = null; btns.forEach((b) => { b.disabled = false; });
+        if ($('#loginCancelBtn')) $('#loginCancelBtn').hidden = true;
             st.textContent = '✓ ' + d.message + '，可以解析' + label + '了';
             toast(label + '登录成功', 'ok');
             loadStatus();
           } else if (d.state === 'error') {
             clearInterval(loginTimer); loginTimer = null; btns.forEach((b) => { b.disabled = false; });
+        if ($('#loginCancelBtn')) $('#loginCancelBtn').hidden = true;
             st.textContent = '登录失败：' + d.message;
           }
         } catch (e) { /* ignore */ }
@@ -1166,6 +1203,17 @@
     $('#themeBtn').onclick = cycleTheme;
     $('#paletteBtn').onclick = openPalette;
     $('#toolsBtn').onclick = () => $('#toolsPanel').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const cancelLogin = $('#loginCancelBtn');
+    if (cancelLogin) cancelLogin.onclick = async () => {
+      try { const r = await api('/api/login/cancel', { method: 'POST' });
+        if (loginTimer) { clearInterval(loginTimer); loginTimer = null; }
+        cancelLogin.hidden = true;
+        $('#loginStatus').textContent = '已取消登录';
+        toast(r.killed ? '已关闭 ' + r.killed + ' 个登录窗口' : '已取消登录');
+      } catch (e) { toast('取消失败：' + (e.message || e), 'err'); }
+    };
+    const loginTop = $('#loginTopBtn');
+    if (loginTop) loginTop.onclick = openLoginPanel;
     $('#parseBtn').onclick = doParse;
     $('#clearParseBtn').onclick = () => { state.parsed = []; state.selected.clear(); $('#parseSection').hidden = true; };
     $('#selectAll').onchange = (e) => {
