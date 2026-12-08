@@ -574,6 +574,7 @@ def _start_login(site: str):
         _LOGIN.update(state="running", message=f"正在打开{label}登录窗口…", site=site)
         try:
             b = browser.Browser(str(core.PROFILE_DIR), str(core.PORT_FILE), headless=False)
+            _LOGIN["browser"] = b
             b.ensure()
             ck = b.login(url, lambda c: any(k in c for k in needles), timeout=180)
             try:
@@ -585,6 +586,7 @@ def _start_login(site: str):
                 return
             core.save_cookies(ck)          # 合并写入，不覆盖其它站点
             _LOGIN.update(state="ok", message=f"{label}：已保存 {len(ck)} 个 Cookie")
+            _LOGIN.pop("browser", None)
             core.log(f"{label}登录成功：{len(ck)} 个 Cookie → {core.COOKIE_PATH}")
         except Exception as e:
             _LOGIN.update(state="error", message=str(e)[:200])
@@ -600,8 +602,14 @@ def _start_login(site: str):
 @app.post("/api/login/cancel")
 def api_login_cancel():
     killed = 0
+    b = _LOGIN.pop("browser", None)
+    if b is not None:
+        try:
+            killed += b.kill_tree()
+        except Exception:
+            pass
     try:
-        killed = browser.cancel_login(str(core.PROFILE_DIR))
+        killed += browser.cancel_login(str(core.PROFILE_DIR))
     except Exception:
         pass
     _LOGIN.update(state="idle", message="已取消登录", site="")
