@@ -1,4 +1,4 @@
-﻿"""把 dist 打成发布 zip：目录版 + 便携 exe + README。"""
+"""把 dist 打成发布 zip：目录版 + 便携 exe + README。"""
 from __future__ import annotations
 
 import shutil
