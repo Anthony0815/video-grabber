@@ -580,7 +580,17 @@ def _start_login(site: str):
         try:
             b = browser.Browser(str(core.PROFILE_DIR), str(core.PORT_FILE), headless=False)
             _LOGIN["browser"] = b
-            res = b.login(url, lambda c: any(k in c for k in needles), timeout=180)
+            def _has_login(cookies):
+                for c in cookies or []:
+                    try:
+                        if c.get("name") in needles and (c.get("value") or ""):
+                            return True
+                    except Exception:
+                        continue
+                return False
+
+            res = b.login(url, _has_login, timeout=180,
+                          progress=lambda m: _LOGIN.update(state="running", message=m, site=site))
             try:
                 b.stop()
             except Exception:
