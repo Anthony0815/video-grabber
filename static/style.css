@@ -463,3 +463,12 @@ html[data-theme="light"] .palette { background: rgba(15, 23, 42, .3); }
 .aria2-badge.off { color: var(--muted); }
 .aria2-box .hint { word-break: break-all; line-height: 1.5; }
 .aria2-box .field.sub input[type=text] { font-size: 12.5px; }
+
+/* 解析卡片里的登录引导 */
+.parse-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.parse-note .note-login { padding: 2px 10px; font-size: 12px; }
+.login-row.flash { animation: loginFlash 1.8s ease; }
+@keyframes loginFlash {
+  0%, 100% { box-shadow: none; }
+  25%, 75% { box-shadow: 0 0 0 2px rgba(124, 92, 255, .45); border-radius: 10px; }
+}
