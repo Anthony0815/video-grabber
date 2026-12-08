@@ -87,6 +87,11 @@ def thumb():
 
 
 # --------------------------------------------------------------------- 状态/配置
+@app.get("/api/sites")
+def api_sites():
+    return jsonify(core.sites_payload())
+
+
 @app.get("/api/status")
 def api_status():
     cfg = core.load_config()
@@ -575,7 +580,6 @@ def _start_login(site: str):
         try:
             b = browser.Browser(str(core.PROFILE_DIR), str(core.PORT_FILE), headless=False)
             _LOGIN["browser"] = b
-            b.ensure()
             res = b.login(url, lambda c: any(k in c for k in needles), timeout=180)
             try:
                 b.stop()
@@ -594,7 +598,17 @@ def _start_login(site: str):
             _LOGIN.pop("browser", None)
             core.log(f"{label}登录成功：{len(ck)} 个 Cookie → {core.COOKIE_PATH}")
         except Exception as e:
-            _LOGIN.update(state="error", message=str(e)[:200])
+            msg = str(e)[:200]
+            opened = False
+            try:
+                import webbrowser
+                opened = bool(webbrowser.open(url))
+            except Exception:
+                opened = False
+            if opened:
+                msg = ("程序里没能拉起 Edge 登录窗口，已用系统默认浏览器打开登录页；"
+                       "扫码登录后回到「下载设置 → 从浏览器读取」选默认浏览器即可。")
+            _LOGIN.update(state="error", message=msg)
             core.log(f"{label}登录失败：" + str(e))
 
     t = threading.Thread(target=worker, daemon=True)
