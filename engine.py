@@ -384,7 +384,7 @@ class Engine:
         cfg = self.cfg
         url = task["url"]
         site = task.get("site") or classify_site(url)
-        opts = dict(core.base_opts(cfg))
+        opts = dict(core.base_opts(cfg, task.get("url") or ""))
         opts = self.mw.process_request(opts, site)
         opts["format"] = core.format_selector(quality, bool(cfg.get("prefer_h264", True)))
         # 文件名带清晰度标记：同一条视频的不同档位不会互相覆盖
