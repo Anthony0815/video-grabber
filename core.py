@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 
 APP_NAME = "VideoGrabber"
-VERSION = "5.1.9"
+VERSION = "5.2.0"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
@@ -96,9 +96,11 @@ THUMB_DIR = CACHE_DIR / "thumbs"
 PROFILE_DIR = DATA_DIR / "login-profile"
 RUNTIME_DIR = DATA_DIR / "runtime"
 PORT_FILE = DATA_DIR / "devtools-port.txt"
+BOT_PROFILE_DIR = DATA_DIR / "bot-profile"
+BOT_PORT_FILE = DATA_DIR / "bot-port.txt"
 COOKIE_PATH = DATA_DIR / "cookies.txt"
 
-for _d in (CACHE_DIR, THUMB_DIR, PROFILE_DIR, RUNTIME_DIR):
+for _d in (CACHE_DIR, THUMB_DIR, PROFILE_DIR, BOT_PROFILE_DIR, RUNTIME_DIR):
     try:
         _d.mkdir(parents=True, exist_ok=True)
     except Exception:
@@ -2138,3 +2140,90 @@ def fetch_thumb(url: str) -> tuple[bytes, str]:
     return b"", ""
 
 
+
+
+# ---------------------------------------------------------------- 支持站点目录
+SITE_GROUPS: list[dict] = [
+    {"group": "短视频 / 社交", "items": [
+        ("哔哩哔哩", "bilibili.com", "已适配：登录 / 选集 / 高码率"),
+        ("抖音", "douyin.com", "需 Cookie：解析走内部接口"),
+        ("快手", "kuaishou.com", ""),
+        ("小红书", "xiaohongshu.com", "需 Cookie"),
+        ("微博", "weibo.com", ""),
+        ("西瓜视频", "ixigua.com", ""),
+        ("好看视频", "haokan.baidu.com", ""),
+        ("AcFun", "acfun.cn", ""),
+        ("知乎", "zhihu.com", ""),
+        ("TikTok", "tiktok.com", "海外网络"),
+        ("Instagram", "instagram.com", "海外网络"),
+        ("X / Twitter", "x.com", "海外网络"),
+        ("Facebook", "facebook.com", "海外网络"),
+        ("Reddit", "reddit.com", "海外网络"),
+        ("Snapchat", "snapchat.com", "海外网络"),
+    ]},
+    {"group": "长视频平台", "items": [
+        ("腾讯视频", "v.qq.com", "会员片需登录"),
+        ("爱奇艺", "iqiyi.com", "会员片需登录"),
+        ("优酷", "youku.com", "会员片需登录"),
+        ("芒果 TV", "mgtv.com", "会员片需登录"),
+        ("搜狐视频", "tv.sohu.com", ""),
+        ("咪咕视频", "miguvideo.com", ""),
+        ("哔哩哔哩番剧", "bilibili.com/bangumi", "需大会员"),
+        ("YouTube", "youtube.com", "海外网络"),
+        ("Vimeo", "vimeo.com", "海外网络"),
+        ("Dailymotion", "dailymotion.com", "海外网络"),
+        ("Twitch", "twitch.tv", "海外网络"),
+        ("Niconico", "nicovideo.jp", "海外网络"),
+    ]},
+    {"group": "音乐", "items": [
+        ("网易云音乐", "music.163.com", "已适配：登录 / 无损 / 封面"),
+        ("QQ 音乐", "y.qq.com", "已适配：登录 / 无损 / 封面"),
+        ("酷狗音乐", "kugou.com", ""),
+        ("酷我音乐", "kuwo.cn", ""),
+        ("咪咕音乐", "music.migu.cn", ""),
+        ("汽水音乐", "qishui.douyin.com", "需 Cookie"),
+        ("Bilibili 音频", "bilibili.com/audio", ""),
+        ("SoundCloud", "soundcloud.com", "海外网络"),
+        ("Bandcamp", "bandcamp.com", "海外网络"),
+        ("Mixcloud", "mixcloud.com", "海外网络"),
+        ("Audius", "audius.co", "海外网络"),
+        ("Jamendo", "jamendo.com", "海外网络"),
+    ]},
+    {"group": "直播 / 其它", "items": [
+        ("斗鱼", "douyu.com", ""),
+        ("虎牙", "huya.com", ""),
+        ("网易 CC", "cc.163.com", ""),
+        ("Bilibili 直播", "live.bilibili.com", ""),
+        ("NGA / 论坛附件", "bbs.nga.cn", ""),
+        ("播客 RSS", "任意 RSS", "直接粘贴 feed 地址"),
+        ("直链 / m3u8", "任意 http(s)", "m3u8 / mp4 直链"),
+    ]},
+]
+
+
+def sites_payload() -> dict:
+    total = 0
+    ext = 0
+    try:
+        import yt_dlp.extractor as _ex
+        total = len(_ex.gen_extractors())
+    except Exception:
+        total = 0
+    try:
+        from yt_dlp.extractor import list_extractors
+        ext = len(list(list_extractors()))
+    except Exception:
+        ext = 0
+    key = "_SITES_CACHE"
+    cache = globals().get(key)
+    if not cache or cache.get("total") != total:
+        cache = {
+            "groups": SITE_GROUPS,
+            "total": total,
+            "count": sum(len(g["items"]) for g in SITE_GROUPS),
+            "version": VERSION,
+        }
+        globals()[key] = cache
+    out = dict(cache)
+    out["extractors"] = ext or total
+    return out
